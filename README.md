@@ -50,8 +50,8 @@ flowchart LR
 | **G2** | MCU 硬件电气约束静态体检（ESP32 / STM32F103 / RP2040） | 20% | ✅ 已实现并实测通过 |
 | **G3** | 原理图 ↔ 嵌入式固件双向一致性 Diff 校验 | 20% | ✅ 已实现并实测通过 |
 | **G4** | BSP 引脚头文件 & 上电自检固件自动生成 + 编译闭环 | 15% | ✅ 已实现并实测编译通过 |
-| **G5** | AI 驱动异常自愈与 `lceda-pro` 原理图 ECO 写回闭环 | 15% | 🚧 开发中 |
-| **G6** | 标准 `SKILL.md` + 多厂商大模型统一评测与复现报告 | 10% | 🚧 开发中 |
+| **G5** | AI 驱动异常自愈与 `lceda-pro` 原理图 ECO 写回闭环 | 15% | ✅ 已实现并实测收敛归零 |
+| **G6** | 标准 `SKILL.md` + 多厂商大模型统一评测与复现报告 | 10% | ✅ 框架就绪（已实测 DeepSeek 5/5，持续扩展更多厂商） |
 
 ---
 
@@ -90,6 +90,12 @@ pinsync diff --source examples/case1_lx_player_esp32/project.eprj3 --firmware ex
 
 # 4. 生成 BSP 与上电自检固件并自动调用真实编译器（arduino-cli）验证
 pinsync gen-bsp --source examples/case1_lx_player_esp32/project.eprj3 --out tmp/case1_bsp --verify
+
+# 5. 启动 AI Agent 自愈闭环（支持离线确定性兜底或接入多厂商大模型 + 可选真机 ECO 写回）
+pinsync agent-fix --source examples/case3_esp32_traps/project.eprj3 --wifi --out tmp/case3_fix --verify-bsp
+
+# 6. 运行 5 案例多厂商大模型统一评测矩阵（自动输出 benchmarks/RESULTS.md）
+python benchmarks/run_matrix.py --deterministic --verify-compile
 ```
 
 ---

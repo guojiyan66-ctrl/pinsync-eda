@@ -1,0 +1,61 @@
+{
+  "description": "Multi-vendor LLM matrix configuration for PinSync-EDA (G6). Set the corresponding API key in your environment before running `python benchmarks/run_matrix.py`.",
+  "providers": [
+    {
+      "vendor": "Google",
+      "protocol": "gemini",
+      "model": "gemini-2.5-flash",
+      "base_url": "https://generativelanguage.googleapis.com/v1beta",
+      "api_key_env": "GEMINI_API_KEY"
+    },
+    {
+      "vendor": "Anthropic",
+      "protocol": "anthropic",
+      "model": "claude-sonnet-4-20250514",
+      "base_url": "https://api.anthropic.com/v1",
+      "api_key_env": "ANTHROPIC_API_KEY"
+    },
+    {
+      "vendor": "OpenAI",
+      "protocol": "openai_compat",
+      "model": "gpt-4o-mini",
+      "base_url": "https://api.openai.com/v1",
+      "api_key_env": "OPENAI_API_KEY"
+    },
+    {
+      "vendor": "DeepSeek",
+      "protocol": "openai_compat",
+      "model": "deepseek-chat",
+      "base_url": "https://api.deepseek.com/v1",
+      "api_key_env": "DEEPSEEK_API_KEY"
+    },
+    {
+      "vendor": "Alibaba-Qwen",
+      "protocol": "openai_compat",
+      "model": "qwen-plus",
+      "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+      "api_key_env": "DASHSCOPE_API_KEY"
+    },
+    {
+      "vendor": "Zhipu-GLM",
+      "protocol": "openai_compat",
+      "model": "glm-4-plus",
+      "base_url": "https://open.bigmodel.cn/api/paas/v4",
+      "api_key_env": "ZHIPU_API_KEY"
+    },
+    {
+      "vendor": "Moonshot-Kimi",
+      "protocol": "openai_compat",
+      "model": "moonshot-v1-8k",
+      "base_url": "https://api.moonshot.cn/v1",
+      "api_key_env": "MOONSHOT_API_KEY"
+    },
+    {
+      "vendor": "MiniMax",
+      "protocol": "openai_compat",
+      "model": "MiniMax-Text-01",
+      "base_url": "https://api.minimax.chat/v1",
+      "api_key_env": "MINIMAX_API_KEY"
+    }
+  ]
+}

@@ -1,0 +1,50 @@
+{
+  "vendor": "Deterministic",
+  "model": "pinsync-core-0.1.0",
+  "protocol": "deterministic",
+  "cases": {
+    "case1_esp32_normal": {
+      "passed": true,
+      "components": 5,
+      "lint_errors": 0,
+      "diff_errors": 0,
+      "bsp_compiled": true
+    },
+    "case2_pin_mismatch_heal": {
+      "passed": true,
+      "before_diff_errors": 4,
+      "after_diff_errors": 0,
+      "fixes_applied": 4
+    },
+    "case3_esp32_traps_eco": {
+      "passed": true,
+      "before_errors": 3,
+      "before_warnings": 2,
+      "after_errors": 0,
+      "after_warnings": 0,
+      "llm_rounds": 0,
+      "llm_latency_s": 0.0,
+      "llm_rejected": 0,
+      "llm_error": "",
+      "eco_actions": 5
+    },
+    "case4_stm32_cross_mcu": {
+      "passed": true,
+      "mcu": "stm32f103c8t6",
+      "lint_errors": 0,
+      "signal_count": 2
+    },
+    "case5_corrupted_robustness": {
+      "passed": true,
+      "diagnostic_codes": [
+        "EPRJ3_MALFORMED_RECORD",
+        "EPRJ3_MISSING_DESIGNATOR",
+        "EPRJ3_MISSING_MANIFEST"
+      ]
+    }
+  },
+  "passed_cases": 5,
+  "total_cases": 5,
+  "all_passed": true,
+  "label": "Deterministic Engine Baseline"
+}
