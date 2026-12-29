@@ -1,0 +1,112 @@
+# PinSync-EDA
+
+**嘉立创 EDA 原理图 ↔ 嵌入式固件「软硬一致性校验、引脚体检与 BSP 自动生成」AI Agent**
+
+> 参赛话题：`#嘉立创EDA AI生态热身赛`  
+> 参赛赛道：AI Agent 赛道（对应官方选题 #11：嵌入式开发 AI 助手）  
+> 目标版本：嘉立创 EDA 专业版（JLCEDA Pro）v4.1.118+（已实测 v4.1.148）
+
+---
+
+## 为什么做 PinSync-EDA？
+
+在做 ESP32 / STM32 / RP2040 等 MCU 硬件开发时，最常见、最耗时的翻车点往往不是原理图画不出来，而是**软硬脱节与芯片隐藏引脚陷阱**：
+
+1. **原理图改版或分版本后与代码对不上**：例如同一款产品有线版与蓝牙版的 I²C（`SDA/SCL`）或 SPI（`MOSI/MISO`）引脚互换，焊好板子烧录固件却屏幕不亮、SD 卡读不出。
+2. **MCU 隐性电气约束普通 ERC 查不出来**：如 ESP32 的仅输入引脚（GPIO34–39）误接输出、Strapping 启动引导脚（GPIO0/2/12/15）被外设拉偏、Wi-Fi 启用时占用 ADC2、I²C 总线遗漏上拉电阻等。
+3. **重复手抄引脚表与自检固件**：每画一块板都要手抄引脚映射、编写 `board_pins.h` 与 I²C 扫描 / SPI 探活自检程序。
+
+**PinSync-EDA** 采用 **「确定性工程引擎底座 + AI Agent 推理与闭环修复」** 架构：
+
+- **双通道实质接入嘉立创 EDA**：支持离线直读 `.eprj3` 文本工程目录，以及通过 `lceda-pro` CLI（Source API / 扩展 API）实时提取网表、执行原理图 ECO 修改并运行 `sch_Drc.check` 复验；
+- **零幻觉确定性体检与双向 Diff**：基于可扩展的 MCU 约束规则库，精准检出硬件隐患与固件引脚错配；
+- **真闭环自动验证**：自动生成 `board_pins.h` 与上电自检固件并调用真实编译器（`arduino-cli` 等）编译通过；支持由 AI Agent 规划修复方案（固件 Patch 或原理图 ECO 写回）后二次校验归零。
+
+---
+
+## 系统架构
+
+```mermaid
+flowchart LR
+    A[".eprj3 离线工程 / lceda-pro CLI"] --> B["拓扑提取器 → Hardware IR (JSON)"]
+    C["嵌入式固件源码 (Arduino / ESP-IDF / HAL)"] --> E["软硬双向 Diff 校验器"]
+    B --> D["MCU 约束静态体检器 (ESP32 / STM32 / RP2040)"]
+    B --> E
+    D --> F["AI Agent 规划器 (SKILL.md / Workflow CLI)"]
+    E --> F
+    F --> G["固件修复 Patch & BSP/自检代码生成 → 编译器验证"]
+    F --> H["原理图 ECO 脚本写回 lceda-pro → ERC/DRC 复验"]
+```
+
+---
+
+## 目标验收表
+
+详见 [ACCEPTANCE.md](./ACCEPTANCE.md)（与官网立项验收指标严格一致）：
+
+| 编号 | 核心目标 | 权重 | 状态 |
+|---|---|---|---|
+| **G1** | `.eprj3` 与 `lceda-pro` CLI 双通道工程提取（Hardware IR） | 20% | 🚧 开发中 |
+| **G2** | MCU 硬件电气约束静态体检（ESP32 / STM32F103 / RP2040） | 20% | 🚧 开发中 |
+| **G3** | 原理图 ↔ 嵌入式固件双向一致性 Diff 校验 | 20% | 🚧 开发中 |
+| **G4** | BSP 引脚头文件 & 上电自检固件自动生成 + 编译闭环 | 15% | 🚧 开发中 |
+| **G5** | AI 驱动异常自愈与 `lceda-pro` 原理图 ECO 写回闭环 | 15% | 🚧 开发中 |
+| **G6** | 标准 `SKILL.md` + 多厂商大模型统一评测与复现报告 | 10% | 🚧 开发中 |
+
+---
+
+## 快速安装与使用
+
+### 环境要求
+- **Python 3.10+**
+- **嘉立创 EDA 专业版（JLCEDA Pro）v4.1.118+**（在线 CLI 模式需启动桌面客户端；离线 `.eprj3` 体检模式无需启动）
+- 可选：`arduino-cli`（用于 G4/G5 生成固件的真实编译验证）
+
+### 安装（开发模式）
+
+```bash
+git clone https://github.com/guojiyan66-ctrl/pinsync-eda.git
+cd pinsync-eda
+pip install -e ".[dev]"
+```
+
+### 常用命令（规划与逐步落地）
+
+```bash
+# 1. 从 .eprj3 或运行中的 lceda-pro 提取标准化 Hardware IR
+pinsync extract --source examples/case1_lx_player_esp32/project.eprj3 --out ir.json
+
+# 2. 执行 MCU 硬件约束静态体检
+pinsync lint --ir ir.json --mcu esp32-wroom-32
+
+# 3. 原理图与嵌入式固件双向一致性校验
+pinsync diff --ir ir.json --firmware examples/case2_pin_mismatch/firmware/
+
+# 4. 生成 BSP 与上电自检固件并自动调用编译器验证
+pinsync gen-bsp --ir ir.json --out build/bsp --verify
+
+# 5. 启动 AI Agent 自愈闭环（支持多模型统一评测）
+pinsync agent-fix --case examples/case3_esp32_traps/ --model <provider/model>
+```
+
+---
+
+## 目录结构
+
+```text
+pinsync-eda/
+├── src/pinsync_eda/       # 核心引擎：.eprj3/CLI 提取器、MCU 体检器、固件 Diff、BSP 生成、Agent 编排
+├── rules/                 # 声明式 MCU 引脚与电气约束规则库（ESP32 / STM32F103 / RP2040）
+├── skills/pinsync-eda/    # 通用 Agent Skill（SKILL.md，适配 Antigravity / Claude Code / Codex / Trae）
+├── examples/              # 5 个可运行测试案例（含正常工程、软硬错配、引脚陷阱、跨芯片、残缺异常）
+├── benchmarks/            # 多模型统一评测脚本与各厂商实测日志/报告
+├── tests/                 # 单元测试与端到端回归测试
+├── ACCEPTANCE.md          # 立项目标验收表与验证命令
+└── README.md
+```
+
+---
+
+## 开源协议
+
+MIT License

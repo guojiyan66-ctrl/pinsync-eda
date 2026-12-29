@@ -1,0 +1,75 @@
+# MCU Pin & Electrical Constraint Ruleset: ESP32-WROOM-32 (Classic)
+mcu: esp32-wroom-32
+family: esp32
+voltage_logic_v: 3.3
+adc_max_v: 3.3
+
+flash_reserved_pins:
+  - GPIO6
+  - GPIO7
+  - GPIO8
+  - GPIO9
+  - GPIO10
+  - GPIO11
+
+input_only_pins:
+  - GPIO34
+  - GPIO35
+  - GPIO36
+  - GPIO39
+
+strapping_pins:
+  GPIO0:
+    boot_requirement: "HIGH for normal flash boot (LOW enters download mode)"
+    severity: WARNING
+  GPIO2:
+    boot_requirement: "Must be floating or LOW during serial flashing"
+    severity: WARNING
+  GPIO5:
+    boot_requirement: "Controls SDIO slave timing; outputs PWM at boot"
+    severity: INFO
+  GPIO12:
+    boot_requirement: "MTDI must be LOW at boot for 3.3V flash voltage (HIGH breaks 3.3V flash!)"
+    severity: ERROR
+  GPIO15:
+    boot_requirement: "Outputs PWM at boot; LOW silences ROM boot log"
+    severity: INFO
+
+adc2_pins:
+  - GPIO0
+  - GPIO2
+  - GPIO4
+  - GPIO12
+  - GPIO13
+  - GPIO14
+  - GPIO15
+  - GPIO25
+  - GPIO26
+  - GPIO27
+
+safe_general_gpio:
+  - GPIO4
+  - GPIO13
+  - GPIO14
+  - GPIO16
+  - GPIO17
+  - GPIO18
+  - GPIO19
+  - GPIO21
+  - GPIO22
+  - GPIO23
+  - GPIO25
+  - GPIO26
+  - GPIO27
+  - GPIO32
+  - GPIO33
+
+bus_rules:
+  i2c:
+    requires_pullup: true
+    recommended_pullup_ohm: [2200, 10000]
+    forbid_input_only: true
+  spi:
+    forbid_input_only_signals: [SCK, CLK, MOSI, CS, SS]
+  i2s:
+    forbid_input_only_signals: [BCLK, LRC, LRCLK, WS, DIN, DOUT]
