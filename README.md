@@ -40,6 +40,27 @@ flowchart LR
 
 ---
 
+## 实机闭环演示（JLCEDA Pro v4.1.148 真机 ECO 回写 + 固件实编译）
+
+在一块 **嘉立创原生 DRC 报 0 错 0 警告** 的真实 `ESP32-WROOM-32E + BME280` 原理图（`PinSync_ESP32_TrapDemo_511762`）上，一键执行：
+
+```bash
+pinsync agent-fix --live --wifi \
+  --provider-config benchmarks/providers.example.json --vendor DeepSeek \
+  --apply-live-eco --verify-bsp --out tmp/live_eco_demo/agent_out
+```
+
+- **实时检出**：3 个致命 MCU 引脚错误（`IO34` 仅输入脚驱动 LED、`IO12` MTDI Strapping 脚驱动继电器、`IO4` ADC2 与 Wi-Fi 冲突）+ 2 个 I²C 缺失上拉警告；
+- **AI 规划 + 安全护栏**：`DeepSeek (deepseek-chat)` 1 轮（3.49s）给出全合法方案，0 次护栏驳回；
+- **真机 Source API ECO 回写（4.11s）**：自动拆除旧线、给腾空引脚打 No-Connect、把 3 根信号迁移到安全引脚（`IO14` / `IO13` / `IO32`），并在右上角空白区按 10 格点放置 2 颗立创基础库 4.7kΩ 电阻（`R5/R6`, `C17673`）接 `3V3`；
+- **真机复检 & 实编译**：回读改后实时网表 **PinSync Lint `0 Error / 0 Warning`**、**JLCEDA `sch_Drc.check` `0 违规`**，自动生成的 [board_pins.h](./examples/case3_esp32_traps/generated_board_pins.h) 与自检固件经 `arduino-cli`（ESP32 Core 4.0.0）**实编译通过**（完整实机报告见 [live_eco_report.json](./examples/case3_esp32_traps/live_eco_report.json)）。
+
+| 修复前（原生 DRC=0，暗藏 5 处 ESP32 陷阱） | 修复后（AI 自动 ECO 回写：迁移 3 脚 + 补 2 颗 4.7kΩ 上拉，DRC=0） |
+|---|---|
+| ![修复前原理图](./docs/images/live_eco_before.png) | ![修复后原理图](./docs/images/live_eco_after.png) |
+
+---
+
 ## 目标验收表
 
 详见 [ACCEPTANCE.md](./ACCEPTANCE.md)（与官网立项验收指标严格一致）：

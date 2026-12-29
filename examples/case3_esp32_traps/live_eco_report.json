@@ -1,0 +1,198 @@
+{
+  "project_name": "PinSync_ESP32_TrapDemo_511762",
+  "mcu": "esp32-wroom-32",
+  "mode": "llm:DeepSeek/deepseek-chat",
+  "before_lint_errors": 3,
+  "before_lint_warnings": 2,
+  "after_lint_errors": 0,
+  "after_lint_warnings": 0,
+  "before_diff_errors": 0,
+  "after_diff_errors": 0,
+  "llm_rounds": 1,
+  "llm_rejected_proposals": [],
+  "llm_latency_s": 3.49,
+  "llm_error": "",
+  "eco_plan": {
+    "project_name": "PinSync_ESP32_TrapDemo_511762",
+    "mcu": "esp32-wroom-32",
+    "source": "llm-verified",
+    "action_count": 5,
+    "actions": [
+      {
+        "action_type": "REMAP_GPIO",
+        "target_net": "RELAY_DRIVE",
+        "old_gpio": "GPIO12",
+        "new_gpio": "GPIO13",
+        "component_designator": "U1",
+        "part_lcsc": "",
+        "part_value": "",
+        "reason": "GPIO13 is a free, non-strapping, bidirectional GPIO with output capability and is not in used_gpios; safe for relay drive."
+      },
+      {
+        "action_type": "REMAP_GPIO",
+        "target_net": "STATUS_LED_CTRL",
+        "old_gpio": "GPIO34",
+        "new_gpio": "GPIO14",
+        "component_designator": "U1",
+        "part_lcsc": "",
+        "part_value": "",
+        "reason": "GPIO14 is a free, non-strapping, bidirectional GPIO with output driver (unlike input-only GPIO34) and is not in used_gpios; safe for LED control."
+      },
+      {
+        "action_type": "REMAP_GPIO",
+        "target_net": "VBAT_ADC",
+        "old_gpio": "GPIO4",
+        "new_gpio": "GPIO32",
+        "component_designator": "U1",
+        "part_lcsc": "",
+        "part_value": "",
+        "reason": "GPIO32 is an unused ADC1 pin, so analog reads remain reliable while Wi-Fi is active; it is not in used_gpios."
+      },
+      {
+        "action_type": "ADD_I2C_PULLUP",
+        "target_net": "I2C_SDA",
+        "old_gpio": "",
+        "new_gpio": "",
+        "component_designator": "R5",
+        "part_lcsc": "C17673",
+        "part_value": "4.7kOhm",
+        "reason": "Add 4.7kOhm pull-up resistor R5 from I2C_SDA to 3V3"
+      },
+      {
+        "action_type": "ADD_I2C_PULLUP",
+        "target_net": "I2C_SCL",
+        "old_gpio": "",
+        "new_gpio": "",
+        "component_designator": "R6",
+        "part_lcsc": "C17673",
+        "part_value": "4.7kOhm",
+        "reason": "Add 4.7kOhm pull-up resistor R6 from I2C_SCL to 3V3"
+      }
+    ],
+    "rejected_proposals": []
+  },
+  "eco_script_path": "tmp/live_eco_demo/agent_out/apply_eco.js",
+  "live_eco_result": {
+    "ok": true,
+    "value": {
+      "ok": true,
+      "appliedCount": 5,
+      "skippedCount": 0,
+      "consistent": {
+        "ok": true,
+        "timeout": false,
+        "startTime": 1798557862512,
+        "endTime": 1798557862954
+      },
+      "drcCount": 0,
+      "drcViolations": [],
+      "report": {
+        "applied": [
+          {
+            "action_type": "REMAP_GPIO",
+            "target_net": "RELAY_DRIVE",
+            "old_gpio": "GPIO12",
+            "new_gpio": "GPIO13",
+            "component_designator": "U1",
+            "part_lcsc": "",
+            "part_value": "",
+            "reason": "GPIO13 is a free, non-strapping, bidirectional GPIO with output capability and is not in used_gpios; safe for relay drive."
+          },
+          {
+            "action_type": "REMAP_GPIO",
+            "target_net": "STATUS_LED_CTRL",
+            "old_gpio": "GPIO34",
+            "new_gpio": "GPIO14",
+            "component_designator": "U1",
+            "part_lcsc": "",
+            "part_value": "",
+            "reason": "GPIO14 is a free, non-strapping, bidirectional GPIO with output driver (unlike input-only GPIO34) and is not in used_gpios; safe for LED control."
+          },
+          {
+            "action_type": "REMAP_GPIO",
+            "target_net": "VBAT_ADC",
+            "old_gpio": "GPIO4",
+            "new_gpio": "GPIO32",
+            "component_designator": "U1",
+            "part_lcsc": "",
+            "part_value": "",
+            "reason": "GPIO32 is an unused ADC1 pin, so analog reads remain reliable while Wi-Fi is active; it is not in used_gpios."
+          },
+          {
+            "action_type": "ADD_I2C_PULLUP",
+            "target_net": "I2C_SDA",
+            "old_gpio": "",
+            "new_gpio": "",
+            "component_designator": "R5",
+            "part_lcsc": "C17673",
+            "part_value": "4.7kOhm",
+            "reason": "Add 4.7kOhm pull-up resistor R5 from I2C_SDA to 3V3"
+          },
+          {
+            "action_type": "ADD_I2C_PULLUP",
+            "target_net": "I2C_SCL",
+            "old_gpio": "",
+            "new_gpio": "",
+            "component_designator": "R6",
+            "part_lcsc": "C17673",
+            "part_value": "4.7kOhm",
+            "reason": "Add 4.7kOhm pull-up resistor R6 from I2C_SCL to 3V3"
+          }
+        ],
+        "skipped": [],
+        "removedWires": [
+          {
+            "net": "RELAY_DRIVE",
+            "primitiveId": "74ef27cf2da6a78f",
+            "pts": [
+              [
+                440,
+                440
+              ],
+              [
+                390,
+                440
+              ]
+            ]
+          },
+          {
+            "net": "STATUS_LED_CTRL",
+            "primitiveId": "5983620d7f2867be",
+            "pts": [
+              [
+                440,
+                520
+              ],
+              [
+                390,
+                520
+              ]
+            ]
+          },
+          {
+            "net": "VBAT_ADC",
+            "primitiveId": "55288248d88d14b9",
+            "pts": [
+              [
+                560,
+                450
+              ],
+              [
+                610,
+                450
+              ]
+            ]
+          }
+        ],
+        "removedLabels": []
+      }
+    },
+    "logs": [],
+    "durationMs": 4114
+  },
+  "live_reverified": true,
+  "live_after_drc_count": 0,
+  "firmware_fixes_applied": [],
+  "bsp_verified": true,
+  "converged": true
+}

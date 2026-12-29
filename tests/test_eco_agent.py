@@ -41,6 +41,11 @@ class TestEcoAndAgent(unittest.TestCase):
         self.assertEqual(after.warning_count, 0)
 
         script = generate_lceda_eco_script(plan)
+        self.assertIn("sch_PrimitiveComponent.getAll('part')", script)
+        self.assertIn("normalizePinGpio", script)
+        self.assertIn("removeWiresAndLabelsOnPin", script)
+        self.assertIn("sch_SourcePrimitiveWire.remove", script)
+        self.assertIn("sch_SourcePin.setNoConnect", script)
         self.assertIn("sch_SourcePin.getGeometry", script)
         self.assertIn("waitForAllDocsConsistent", script)
         self.assertIn("sch_Drc.check(true, false, true)", script)

@@ -27,6 +27,7 @@ from pinsync_eda.eco_planner import (
     generate_lceda_eco_script,
     verify_eco_closed_loop,
 )
+from pinsync_eda.extractors.lceda_cli import extract_live_session
 from pinsync_eda.ir import HardwareIR
 from pinsync_eda.linter import LintResult, lint_hardware_ir
 from pinsync_eda.llm_client import LlmResponse, ProviderConfig, call_llm
@@ -70,6 +71,8 @@ class AgentFixReport:
     eco_plan: dict[str, Any] = field(default_factory=dict)
     eco_script_path: str = ""
     live_eco_result: dict[str, Any] | None = None
+    live_reverified: bool = False
+    live_after_drc_count: int | None = None
     firmware_fixes_applied: list[dict[str, str]] = field(default_factory=list)
     bsp_verified: bool | None = None
     converged: bool = False
@@ -177,17 +180,29 @@ def run_agent_fix(
 
     # 2. Apply ECO to IR copy, generate JLCEDA Source API script, and re-lint
     patched_ir, after_lint = verify_eco_closed_loop(ir, eco_plan, wifi_enabled=wifi_enabled)
-    report.after_lint_errors = after_lint.error_count
-    report.after_lint_warnings = after_lint.warning_count
 
-    patched_ir.save(out_root / "patched_ir.json")
     if eco_plan.actions:
         eco_script = generate_lceda_eco_script(eco_plan)
         script_file = out_root / "apply_eco.js"
         script_file.write_text(eco_script, encoding="utf-8")
         report.eco_script_path = str(script_file).replace("\\", "/")
         if apply_live_eco:
-            report.live_eco_result = execute_lceda_eco_script(eco_script, session_id=live_session_id)
+            live_res = execute_lceda_eco_script(eco_script, session_id=live_session_id)
+            report.live_eco_result = live_res
+            if isinstance(live_res, dict) and live_res.get("ok"):
+                val = live_res.get("value") or {}
+                if isinstance(val, dict) and "drcCount" in val:
+                    report.live_after_drc_count = int(val["drcCount"])
+                # Re-extract the real modified schematic from JLCEDA Pro and re-lint it
+                live_after_ir = extract_live_session(session_id=live_session_id)
+                live_after_ir.save(out_root / "live_after_ir.json")
+                patched_ir = live_after_ir
+                after_lint = lint_hardware_ir(live_after_ir, mcu=before_lint.mcu, wifi_enabled=wifi_enabled)
+                report.live_reverified = True
+
+    report.after_lint_errors = after_lint.error_count
+    report.after_lint_warnings = after_lint.warning_count
+    patched_ir.save(out_root / "patched_ir.json")
 
     # 3. Closed-loop firmware patch verification on a sandboxed copy inside out_dir
     if firmware_path and before_diff and not before_diff.passed:
