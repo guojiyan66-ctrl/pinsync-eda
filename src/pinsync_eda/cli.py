@@ -4,12 +4,16 @@ from __future__ import annotations
 
 import argparse
 import json
+from pathlib import Path
 import shutil
 import subprocess
 import sys
 from typing import Any, Sequence
 
 from pinsync_eda import __version__
+from pinsync_eda.extractors import extract_eprj3, extract_live_session, parse_protel2_netlist
+from pinsync_eda.ir import HardwareIR
+from pinsync_eda.linter import lint_hardware_ir
 
 
 def _detect_eda_binary() -> str | None:
@@ -17,6 +21,16 @@ def _detect_eda_binary() -> str | None:
         found = shutil.which(candidate)
         if found:
             return found
+    return None
+
+
+def _detect_arduino_cli() -> str | None:
+    found = shutil.which("arduino-cli")
+    if found:
+        return found
+    for fallback in (r"E:\tools\ESP32\arduino-cli.exe", r"C:\tools\arduino-cli\arduino-cli.exe"):
+        if Path(fallback).is_file():
+            return fallback
     return None
 
 
@@ -43,7 +57,7 @@ def _run_eda_json(binary: str, args: list[str], timeout: int = 15) -> Any:
 
 def cmd_doctor(_args: argparse.Namespace) -> int:
     binary = _detect_eda_binary()
-    arduino_cli = shutil.which("arduino-cli")
+    arduino_cli = _detect_arduino_cli()
     payload: dict[str, Any] = {
         "pinsyncVersion": __version__,
         "python": sys.version.split()[0],
@@ -61,6 +75,64 @@ def cmd_doctor(_args: argparse.Namespace) -> int:
     return 0 if (binary and doctor_ok) else 1
 
 
+def _load_or_extract_ir(source: str | None, live: bool, session: str | None) -> HardwareIR:
+    if live:
+        return extract_live_session(session_id=session, project_path=source)
+    if not source:
+        raise SystemExit("Either --source <path> or --live is required.")
+    src_path = Path(source)
+    if src_path.is_file() and src_path.suffix.lower() == ".json":
+        return HardwareIR.load(src_path)
+    if src_path.is_file() and src_path.suffix.lower() == ".net":
+        return parse_protel2_netlist(src_path)
+    return extract_eprj3(src_path)
+
+
+def cmd_extract(args: argparse.Namespace) -> int:
+    ir = _load_or_extract_ir(args.source, args.live, args.session)
+    if args.out:
+        out_path = ir.save(args.out)
+        print(
+            json.dumps(
+                {
+                    "ok": True,
+                    "output": str(out_path).replace("\\", "/"),
+                    "projectName": ir.project_name,
+                    "components": len(ir.components),
+                    "nets": len(ir.nets),
+                    "diagnostics": len(ir.diagnostics),
+                },
+                ensure_ascii=False,
+                indent=2,
+            )
+        )
+    else:
+        print(ir.to_json())
+    has_errors = any(d.severity == "ERROR" for d in ir.diagnostics)
+    return 1 if (has_errors and not args.allow_errors) else 0
+
+
+def cmd_lint(args: argparse.Namespace) -> int:
+    ir = _load_or_extract_ir(args.source, args.live, args.session)
+    result = lint_hardware_ir(
+        ir,
+        mcu=args.mcu,
+        wifi_enabled=args.wifi,
+        strict_i2c_pullup=args.strict_i2c,
+    )
+    if args.format == "markdown":
+        text = result.to_markdown()
+    else:
+        text = json.dumps(result.to_dict(), ensure_ascii=False, indent=2) + "\n"
+
+    if args.out:
+        out_path = Path(args.out)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(text, encoding="utf-8")
+    print(text, end="")
+    return 0 if result.passed else 2
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="pinsync",
@@ -71,6 +143,26 @@ def build_parser() -> argparse.ArgumentParser:
 
     doctor = sub.add_parser("doctor", help="Check JLCEDA/EasyEDA CLI and toolchain status")
     doctor.set_defaults(func=cmd_doctor)
+
+    extract = sub.add_parser("extract", help="Extract canonical Hardware IR from .eprj3, .net, or live JLCEDA Pro")
+    extract.add_argument("--source", "-s", help="Path to .eprj3 directory, Protel2 .net file, or project file")
+    extract.add_argument("--live", action="store_true", help="Extract directly from a running JLCEDA Pro session")
+    extract.add_argument("--session", help="Optional explicit JLCEDA Pro sessionId for --live")
+    extract.add_argument("--out", "-o", help="Write Hardware IR JSON to this file")
+    extract.add_argument("--allow-errors", action="store_true", help="Return exit code 0 even if extraction diagnostics contain ERRORs")
+    extract.set_defaults(func=cmd_extract)
+
+    lint = sub.add_parser("lint", help="Run deterministic MCU pin & electrical constraint checks")
+    lint.add_argument("--source", "-s", help="Path to Hardware IR .json, .eprj3 directory, or Protel2 .net file")
+    lint.add_argument("--live", action="store_true", help="Extract live from JLCEDA Pro then lint")
+    lint.add_argument("--session", help="Optional explicit JLCEDA Pro sessionId for --live")
+    lint.add_argument("--mcu", help="Target MCU ruleset (esp32-wroom-32, stm32f103c8t6, rp2040). Auto-inferred if omitted.")
+    lint.add_argument("--wifi", action="store_true", help="Treat Wi-Fi/BLE as active (escalates ESP32 ADC2 usage to ERROR)")
+    lint.add_argument("--strict-i2c", action="store_true", help="Require explicit on-board pull-up resistors even for breakout modules")
+    lint.add_argument("--format", choices=("json", "markdown"), default="markdown", help="Report output format")
+    lint.add_argument("--out", "-o", help="Optional report file path")
+    lint.set_defaults(func=cmd_lint)
+
     return parser
 
 

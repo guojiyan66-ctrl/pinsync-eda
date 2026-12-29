@@ -1,0 +1,66 @@
+# MCU Pin & Electrical Constraint Ruleset: Raspberry Pi RP2040
+mcu: rp2040
+family: rp2040
+voltage_logic_v: 3.3
+adc_max_v: 3.3
+
+flash_reserved_pins:
+  - QSPI_SCLK
+  - QSPI_SS
+  - QSPI_SD0
+  - QSPI_SD1
+  - QSPI_SD2
+  - QSPI_SD3
+
+input_only_pins: []
+
+strapping_pins:
+  QSPI_SS:
+    boot_requirement: "Pulled LOW at reset enters USB BOOTSEL mode"
+    severity: WARNING
+
+adc2_pins: []
+
+adc_capable_pins:
+  - GPIO26
+  - GPIO27
+  - GPIO28
+  - GPIO29
+
+safe_general_gpio:
+  - GPIO0
+  - GPIO1
+  - GPIO2
+  - GPIO3
+  - GPIO4
+  - GPIO5
+  - GPIO6
+  - GPIO7
+  - GPIO8
+  - GPIO9
+  - GPIO10
+  - GPIO11
+  - GPIO12
+  - GPIO13
+  - GPIO14
+  - GPIO15
+  - GPIO16
+  - GPIO17
+  - GPIO18
+  - GPIO19
+  - GPIO20
+  - GPIO21
+  - GPIO22
+  - GPIO26
+  - GPIO27
+  - GPIO28
+
+bus_rules:
+  i2c:
+    requires_pullup: true
+    recommended_pullup_ohm: [2200, 10000]
+    forbid_input_only: true
+  spi:
+    forbid_input_only_signals: [SCK, CLK, MOSI, CS, SS]
+  i2s:
+    forbid_input_only_signals: [BCLK, LRC, LRCLK, WS, DIN, DOUT]

@@ -46,8 +46,8 @@ flowchart LR
 
 | 编号 | 核心目标 | 权重 | 状态 |
 |---|---|---|---|
-| **G1** | `.eprj3` 与 `lceda-pro` CLI 双通道工程提取（Hardware IR） | 20% | 🚧 开发中 |
-| **G2** | MCU 硬件电气约束静态体检（ESP32 / STM32F103 / RP2040） | 20% | 🚧 开发中 |
+| **G1** | `.eprj3` 与 `lceda-pro` CLI 双通道工程提取（Hardware IR） | 20% | ✅ 已实现并实测通过 |
+| **G2** | MCU 硬件电气约束静态体检（ESP32 / STM32F103 / RP2040） | 20% | ✅ 已实现并实测通过 |
 | **G3** | 原理图 ↔ 嵌入式固件双向一致性 Diff 校验 | 20% | 🚧 开发中 |
 | **G4** | BSP 引脚头文件 & 上电自检固件自动生成 + 编译闭环 | 15% | 🚧 开发中 |
 | **G5** | AI 驱动异常自愈与 `lceda-pro` 原理图 ECO 写回闭环 | 15% | 🚧 开发中 |
@@ -73,20 +73,23 @@ pip install -e ".[dev]"
 ### 常用命令（规划与逐步落地）
 
 ```bash
-# 1. 从 .eprj3 或运行中的 lceda-pro 提取标准化 Hardware IR
-pinsync extract --source examples/case1_lx_player_esp32/project.eprj3 --out ir.json
+# 0. 检查本机嘉立创 EDA 专业版 CLI 桥接与工具链状态
+pinsync doctor
 
-# 2. 执行 MCU 硬件约束静态体检
-pinsync lint --ir ir.json --mcu esp32-wroom-32
+# 1a. 离线通道：从 .eprj3 工程目录或 Protel2 .net 提取标准化 Hardware IR
+pinsync extract --source examples/case1_lx_player_esp32/project.eprj3 --out tmp/case1_ir.json
 
-# 3. 原理图与嵌入式固件双向一致性校验
-pinsync diff --ir ir.json --firmware examples/case2_pin_mismatch/firmware/
+# 1b. 在线通道：直接从运行中的嘉立创 EDA 专业版实时采集当前原理图
+pinsync extract --live --out tmp/live_ir.json
 
-# 4. 生成 BSP 与上电自检固件并自动调用编译器验证
-pinsync gen-bsp --ir ir.json --out build/bsp --verify
+# 2. 执行 MCU 硬件约束静态体检（示例：检测 Case 3 的 4 类 ESP32 硬件陷阱）
+pinsync lint --source examples/case3_esp32_traps/project.eprj3 --wifi --format markdown
 
-# 5. 启动 AI Agent 自愈闭环（支持多模型统一评测）
-pinsync agent-fix --case examples/case3_esp32_traps/ --model <provider/model>
+# 3. 原理图与嵌入式固件双向一致性校验（Stage 2 开发中）
+pinsync diff --ir tmp/case1_ir.json --firmware examples/case2_pin_mismatch/firmware/
+
+# 4. 生成 BSP 与上电自检固件并自动调用编译器验证（Stage 3 开发中）
+pinsync gen-bsp --ir tmp/case1_ir.json --out build/bsp --verify
 ```
 
 ---

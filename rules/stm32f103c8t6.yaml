@@ -1,0 +1,66 @@
+# MCU Pin & Electrical Constraint Ruleset: STM32F103C8T6 (LQFP48)
+mcu: stm32f103c8t6
+family: stm32
+voltage_logic_v: 3.3
+adc_max_v: 3.3
+
+flash_reserved_pins: []
+
+input_only_pins: []
+
+strapping_pins:
+  BOOT0:
+    boot_requirement: "Must be pulled LOW (10k) for normal Flash boot; HIGH enters System Memory bootloader"
+    severity: ERROR
+  PB2:
+    boot_requirement: "BOOT1 pin: keep LOW or controlled during reset when BOOT0 is HIGH"
+    severity: WARNING
+  PA13:
+    boot_requirement: "SWDIO debug pin; repurposing disables SWD flashing/debugging"
+    severity: WARNING
+  PA14:
+    boot_requirement: "SWCLK debug pin; repurposing disables SWD flashing/debugging"
+    severity: WARNING
+
+adc2_pins: []
+
+weak_drive_pins:
+  - PC13
+  - PC14
+  - PC15
+
+safe_general_gpio:
+  - PA0
+  - PA1
+  - PA2
+  - PA3
+  - PA4
+  - PA5
+  - PA6
+  - PA7
+  - PA8
+  - PA9
+  - PA10
+  - PB0
+  - PB1
+  - PB5
+  - PB6
+  - PB7
+  - PB8
+  - PB9
+  - PB10
+  - PB11
+  - PB12
+  - PB13
+  - PB14
+  - PB15
+
+bus_rules:
+  i2c:
+    requires_pullup: true
+    recommended_pullup_ohm: [2200, 10000]
+    forbid_input_only: true
+  spi:
+    forbid_input_only_signals: [SCK, CLK, MOSI, CS, SS]
+  i2s:
+    forbid_input_only_signals: [BCLK, LRC, LRCLK, WS, DIN, DOUT]
