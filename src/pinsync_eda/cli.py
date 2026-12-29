@@ -11,6 +11,8 @@ import sys
 from typing import Any, Sequence
 
 from pinsync_eda import __version__
+from pinsync_eda.bsp_gen import detect_arduino_cli, generate_bsp
+from pinsync_eda.diff_engine import apply_firmware_pin_fixes, diff_schematic_and_firmware
 from pinsync_eda.extractors import extract_eprj3, extract_live_session, parse_protel2_netlist
 from pinsync_eda.ir import HardwareIR
 from pinsync_eda.linter import lint_hardware_ir
@@ -21,16 +23,6 @@ def _detect_eda_binary() -> str | None:
         found = shutil.which(candidate)
         if found:
             return found
-    return None
-
-
-def _detect_arduino_cli() -> str | None:
-    found = shutil.which("arduino-cli")
-    if found:
-        return found
-    for fallback in (r"E:\tools\ESP32\arduino-cli.exe", r"C:\tools\arduino-cli\arduino-cli.exe"):
-        if Path(fallback).is_file():
-            return fallback
     return None
 
 
@@ -57,12 +49,13 @@ def _run_eda_json(binary: str, args: list[str], timeout: int = 15) -> Any:
 
 def cmd_doctor(_args: argparse.Namespace) -> int:
     binary = _detect_eda_binary()
-    arduino_cli = _detect_arduino_cli()
+    arduino_cli, arduino_cfg = detect_arduino_cli()
     payload: dict[str, Any] = {
         "pinsyncVersion": __version__,
         "python": sys.version.split()[0],
         "edaBinary": binary,
         "arduinoCli": arduino_cli,
+        "arduinoConfig": arduino_cfg,
     }
     if binary:
         try:
@@ -120,10 +113,45 @@ def cmd_lint(args: argparse.Namespace) -> int:
         wifi_enabled=args.wifi,
         strict_i2c_pullup=args.strict_i2c,
     )
+    text = (
+        result.to_markdown()
+        if args.format == "markdown"
+        else json.dumps(result.to_dict(), ensure_ascii=False, indent=2) + "\n"
+    )
+    if args.out:
+        out_path = Path(args.out)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(text, encoding="utf-8")
+    print(text, end="")
+    return 0 if result.passed else 2
+
+
+def cmd_diff(args: argparse.Namespace) -> int:
+    ir = _load_or_extract_ir(args.source, args.live, args.session)
+    result = diff_schematic_and_firmware(
+        ir,
+        args.firmware,
+        report_unmapped_schematic=args.report_unmapped,
+    )
+    applied_fixes: list[dict[str, str]] = []
+    if args.fix and not result.passed:
+        applied_fixes = apply_firmware_pin_fixes(result, args.firmware)
+        # Re-run diff after patching to verify closed-loop convergence
+        result = diff_schematic_and_firmware(
+            ir,
+            args.firmware,
+            report_unmapped_schematic=args.report_unmapped,
+        )
+
     if args.format == "markdown":
         text = result.to_markdown()
+        if applied_fixes:
+            text += f"\n> Applied {len(applied_fixes)} firmware pin fix(es) and re-verified.\n"
     else:
-        text = json.dumps(result.to_dict(), ensure_ascii=False, indent=2) + "\n"
+        payload = result.to_dict()
+        if applied_fixes:
+            payload["applied_fixes"] = applied_fixes
+        text = json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
 
     if args.out:
         out_path = Path(args.out)
@@ -131,6 +159,21 @@ def cmd_lint(args: argparse.Namespace) -> int:
         out_path.write_text(text, encoding="utf-8")
     print(text, end="")
     return 0 if result.passed else 2
+
+
+def cmd_gen_bsp(args: argparse.Namespace) -> int:
+    ir = _load_or_extract_ir(args.source, args.live, args.session)
+    result = generate_bsp(
+        ir,
+        args.out,
+        mcu=args.mcu,
+        verify=args.verify,
+        fqbn=args.fqbn,
+    )
+    print(json.dumps(result.to_dict(), ensure_ascii=False, indent=2))
+    if args.verify and result.compile_passed is False:
+        return 2
+    return 0
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -149,19 +192,40 @@ def build_parser() -> argparse.ArgumentParser:
     extract.add_argument("--live", action="store_true", help="Extract directly from a running JLCEDA Pro session")
     extract.add_argument("--session", help="Optional explicit JLCEDA Pro sessionId for --live")
     extract.add_argument("--out", "-o", help="Write Hardware IR JSON to this file")
-    extract.add_argument("--allow-errors", action="store_true", help="Return exit code 0 even if extraction diagnostics contain ERRORs")
+    extract.add_argument("--allow-errors", action="store_true", help="Return exit code 0 even if diagnostics contain ERRORs")
     extract.set_defaults(func=cmd_extract)
 
     lint = sub.add_parser("lint", help="Run deterministic MCU pin & electrical constraint checks")
     lint.add_argument("--source", "-s", help="Path to Hardware IR .json, .eprj3 directory, or Protel2 .net file")
     lint.add_argument("--live", action="store_true", help="Extract live from JLCEDA Pro then lint")
     lint.add_argument("--session", help="Optional explicit JLCEDA Pro sessionId for --live")
-    lint.add_argument("--mcu", help="Target MCU ruleset (esp32-wroom-32, stm32f103c8t6, rp2040). Auto-inferred if omitted.")
+    lint.add_argument("--mcu", help="Target MCU ruleset (esp32-wroom-32, stm32f103c8t6, rp2040)")
     lint.add_argument("--wifi", action="store_true", help="Treat Wi-Fi/BLE as active (escalates ESP32 ADC2 usage to ERROR)")
-    lint.add_argument("--strict-i2c", action="store_true", help="Require explicit on-board pull-up resistors even for breakout modules")
-    lint.add_argument("--format", choices=("json", "markdown"), default="markdown", help="Report output format")
+    lint.add_argument("--strict-i2c", action="store_true", help="Require explicit pull-up resistors even for breakout modules")
+    lint.add_argument("--format", choices=("json", "markdown"), default="markdown")
     lint.add_argument("--out", "-o", help="Optional report file path")
     lint.set_defaults(func=cmd_lint)
+
+    diff = sub.add_parser("diff", help="Diff JLCEDA schematic pinout against embedded firmware source")
+    diff.add_argument("--source", "-s", help="Path to Hardware IR .json, .eprj3 directory, or Protel2 .net file")
+    diff.add_argument("--live", action="store_true", help="Extract live from JLCEDA Pro then diff")
+    diff.add_argument("--session", help="Optional explicit JLCEDA Pro sessionId for --live")
+    diff.add_argument("--firmware", "-f", required=True, help="Path to firmware file or directory (.ino/.h/.c/.cpp)")
+    diff.add_argument("--fix", action="store_true", help="Automatically patch mismatched firmware pins and re-verify")
+    diff.add_argument("--report-unmapped", action="store_true", help="Also list schematic pins not referenced in firmware")
+    diff.add_argument("--format", choices=("json", "markdown"), default="markdown")
+    diff.add_argument("--out", "-o", help="Optional report file path")
+    diff.set_defaults(func=cmd_diff)
+
+    gen = sub.add_parser("gen-bsp", help="Generate board_pins.h + bring-up self-test firmware and optionally compile")
+    gen.add_argument("--source", "-s", help="Path to Hardware IR .json, .eprj3 directory, or Protel2 .net file")
+    gen.add_argument("--live", action="store_true", help="Extract live from JLCEDA Pro then generate BSP")
+    gen.add_argument("--session", help="Optional explicit JLCEDA Pro sessionId for --live")
+    gen.add_argument("--out", "-o", required=True, help="Output directory for generated BSP / sketch")
+    gen.add_argument("--mcu", help="Target MCU (auto-inferred if omitted)")
+    gen.add_argument("--verify", action="store_true", help="Compile generated firmware with real toolchain (arduino-cli)")
+    gen.add_argument("--fqbn", default="esp32:esp32:esp32", help="Arduino FQBN for --verify")
+    gen.set_defaults(func=cmd_gen_bsp)
 
     return parser
 

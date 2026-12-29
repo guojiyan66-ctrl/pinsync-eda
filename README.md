@@ -48,8 +48,8 @@ flowchart LR
 |---|---|---|---|
 | **G1** | `.eprj3` 与 `lceda-pro` CLI 双通道工程提取（Hardware IR） | 20% | ✅ 已实现并实测通过 |
 | **G2** | MCU 硬件电气约束静态体检（ESP32 / STM32F103 / RP2040） | 20% | ✅ 已实现并实测通过 |
-| **G3** | 原理图 ↔ 嵌入式固件双向一致性 Diff 校验 | 20% | 🚧 开发中 |
-| **G4** | BSP 引脚头文件 & 上电自检固件自动生成 + 编译闭环 | 15% | 🚧 开发中 |
+| **G3** | 原理图 ↔ 嵌入式固件双向一致性 Diff 校验 | 20% | ✅ 已实现并实测通过 |
+| **G4** | BSP 引脚头文件 & 上电自检固件自动生成 + 编译闭环 | 15% | ✅ 已实现并实测编译通过 |
 | **G5** | AI 驱动异常自愈与 `lceda-pro` 原理图 ECO 写回闭环 | 15% | 🚧 开发中 |
 | **G6** | 标准 `SKILL.md` + 多厂商大模型统一评测与复现报告 | 10% | 🚧 开发中 |
 
@@ -85,11 +85,11 @@ pinsync extract --live --out tmp/live_ir.json
 # 2. 执行 MCU 硬件约束静态体检（示例：检测 Case 3 的 4 类 ESP32 硬件陷阱）
 pinsync lint --source examples/case3_esp32_traps/project.eprj3 --wifi --format markdown
 
-# 3. 原理图与嵌入式固件双向一致性校验（Stage 2 开发中）
-pinsync diff --ir tmp/case1_ir.json --firmware examples/case2_pin_mismatch/firmware/
+# 3. 原理图与嵌入式固件双向一致性校验（Case 2 检出 4 处引脚互换，支持 --fix 自动修复）
+pinsync diff --source examples/case1_lx_player_esp32/project.eprj3 --firmware examples/case2_pin_mismatch/firmware
 
-# 4. 生成 BSP 与上电自检固件并自动调用编译器验证（Stage 3 开发中）
-pinsync gen-bsp --ir tmp/case1_ir.json --out build/bsp --verify
+# 4. 生成 BSP 与上电自检固件并自动调用真实编译器（arduino-cli）验证
+pinsync gen-bsp --source examples/case1_lx_player_esp32/project.eprj3 --out tmp/case1_bsp --verify
 ```
 
 ---
