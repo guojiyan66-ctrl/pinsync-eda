@@ -59,6 +59,21 @@ pinsync agent-fix --live --wifi \
 |---|---|
 | ![修复前原理图](./docs/images/live_eco_before.png) | ![修复后原理图](./docs/images/live_eco_after.png) |
 
+### 反向闭环：码生图（Code-to-Schematic，`pinsync synth-sch`）
+
+不仅能“从原理图生成固件”，还支持直接输入嵌入式固件引脚定义（如仅 19 行的 [board_pins.h](./examples/case1_lx_player_esp32/firmware/board_pins.h)），自动先体检纠错，再通过嘉立创 Source API **一键画出完整 0-DRC 规范原理图**（自动补齐 ESP32 最小系统退耦 + EN 复位 RC、I²C 4.7kΩ 上拉电阻、SPI/I²S/OLED/EC11 模块化分区与未使用引脚 NC）：
+
+```bash
+pinsync synth-sch --firmware examples/case1_lx_player_esp32/firmware --name MusicPlayer --out tmp/live_synth_demo --apply-live
+```
+
+- **真机实测结果**（`PinSync_Synth_MusicPlayer_665419`，详见 [live_synth_report.json](./examples/case1_lx_player_esp32/live_synth_report.json)）：
+  - 嘉立创原生 `sch_Drc.check`：**`0 违规`**
+  - 回读实时网表 PinSync Lint：**`0 Error / 0 Warning`**
+  - 回读实时网表与源码双向 Diff：**`12/12 引脚 100% 匹配，0 差异`**
+
+![码生图真机生成原理图](./docs/images/live_synth_music_player.png)
+
 ---
 
 ## 目标验收表
@@ -115,7 +130,10 @@ pinsync gen-bsp --source examples/case1_lx_player_esp32/project.eprj3 --out tmp/
 # 5. 启动 AI Agent 自愈闭环（支持离线确定性兜底或接入多厂商大模型 + 可选真机 ECO 写回）
 pinsync agent-fix --source examples/case3_esp32_traps/project.eprj3 --wifi --out tmp/case3_fix --verify-bsp
 
-# 6. 运行 5 案例多厂商大模型统一评测矩阵（自动输出 benchmarks/RESULTS.md）
+# 6. 码生图（Code-to-Schematic）：从固件引脚定义一键在嘉立创 EDA 生成 0-DRC 规范原理图
+pinsync synth-sch --firmware examples/case1_lx_player_esp32/firmware --name MusicPlayer --out tmp/synth_out --apply-live
+
+# 7. 运行 5 案例多厂商大模型统一评测矩阵（自动输出 benchmarks/RESULTS.md）
 python benchmarks/run_matrix.py --deterministic --verify-compile
 ```
 

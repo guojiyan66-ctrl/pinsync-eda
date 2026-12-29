@@ -1,0 +1,107 @@
+{
+  "project_name": "MusicPlayer",
+  "mcu": "esp32-wroom-32",
+  "firmware_path": "examples/case1_lx_player_esp32/firmware",
+  "signal_count": 12,
+  "pin_map": {
+    "SD_CS": "GPIO5",
+    "SD_SCK": "GPIO18",
+    "SD_MOSI": "GPIO23",
+    "SD_MISO": "GPIO19",
+    "OLED_SDA": "GPIO21",
+    "OLED_SCL": "GPIO22",
+    "I2S_DOUT": "GPIO26",
+    "I2S_BCLK": "GPIO27",
+    "I2S_LRC": "GPIO14",
+    "ENC_A": "GPIO32",
+    "ENC_B": "GPIO33",
+    "ENC_SW": "GPIO25"
+  },
+  "auto_remaps": [],
+  "blocks": [
+    {
+      "kind": "mcu_min_sys",
+      "label": "MCU Minimum System (Decoupling + EN Reset RC)",
+      "signals": {},
+      "designators": [
+        "U1",
+        "C1",
+        "C2",
+        "R1",
+        "C3"
+      ]
+    },
+    {
+      "kind": "i2c_pullups",
+      "label": "I2C 4.7kOhm Pull-up Resistors",
+      "signals": {
+        "SDA": "OLED_SDA",
+        "SCL": "OLED_SCL"
+      },
+      "designators": [
+        "R2",
+        "R3"
+      ]
+    },
+    {
+      "kind": "i2c_oled_hdr",
+      "label": "I2C OLED 4-Pin Header",
+      "signals": {
+        "SDA": "OLED_SDA",
+        "SCL": "OLED_SCL"
+      },
+      "designators": [
+        "J1"
+      ]
+    },
+    {
+      "kind": "spi_hdr",
+      "label": "SPI / SD Card 6-Pin Header",
+      "signals": {
+        "SCK": "SD_SCK",
+        "MOSI": "SD_MOSI",
+        "MISO": "SD_MISO",
+        "CS": "SD_CS"
+      },
+      "designators": [
+        "J2"
+      ]
+    },
+    {
+      "kind": "i2s_hdr",
+      "label": "I2S Audio Amp 6-Pin Header",
+      "signals": {
+        "BCLK": "I2S_BCLK",
+        "LRC": "I2S_LRC",
+        "DATA": "I2S_DOUT"
+      },
+      "designators": [
+        "J3"
+      ]
+    },
+    {
+      "kind": "encoder_hdr",
+      "label": "EC11 Rotary Encoder 4-Pin Header",
+      "signals": {
+        "A": "ENC_A",
+        "B": "ENC_B",
+        "SW": "ENC_SW"
+      },
+      "designators": [
+        "J4"
+      ]
+    }
+  ],
+  "script_path": "tmp/live_synth_demo/synth_schematic.js",
+  "ir_path": "tmp/live_synth_demo/synth_ir.json",
+  "ir_lint_errors": 0,
+  "ir_lint_warnings": 0,
+  "live_applied": true,
+  "live_project_name": "PinSync_Synth_MusicPlayer_665419",
+  "live_drc_count": 0,
+  "live_lint_errors": 0,
+  "live_lint_warnings": 0,
+  "live_diff_errors": 0,
+  "live_screenshot_path": "tmp/live_synth_demo/synth_schematic.png",
+  "converged": true
+}

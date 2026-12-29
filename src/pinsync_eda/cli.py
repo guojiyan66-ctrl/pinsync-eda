@@ -18,6 +18,7 @@ from pinsync_eda.extractors import extract_eprj3, extract_live_session, parse_pr
 from pinsync_eda.ir import HardwareIR
 from pinsync_eda.linter import lint_hardware_ir
 from pinsync_eda.llm_client import ProviderConfig
+from pinsync_eda.synth_sch import synthesize_schematic_from_firmware
 
 
 def _detect_eda_binary() -> str | None:
@@ -225,6 +226,22 @@ def cmd_agent_fix(args: argparse.Namespace) -> int:
     return 0 if report.converged else 2
 
 
+def cmd_synth_sch(args: argparse.Namespace) -> int:
+    report = synthesize_schematic_from_firmware(
+        args.firmware,
+        out_dir=args.out,
+        project_name=args.name,
+        mcu=args.mcu,
+        wifi_enabled=args.wifi,
+        auto_fix_pins=not args.no_auto_fix,
+        apply_live=args.apply_live,
+        session_id=args.session,
+        create_new_project=not args.current_project,
+    )
+    print(json.dumps(report.to_dict(), ensure_ascii=False, indent=2))
+    return 0 if report.converged else 2
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="pinsync",
@@ -290,6 +307,18 @@ def build_parser() -> argparse.ArgumentParser:
     afix.add_argument("--verify-bsp", action="store_true", help="Generate and compile-verify BSP after patching")
     afix.add_argument("--out", "-o", required=True, help="Directory for patched IR, ECO script, and audit report")
     afix.set_defaults(func=cmd_agent_fix)
+
+    synth = sub.add_parser("synth-sch", help="Synthesize a 0-DRC JLCEDA Pro schematic directly from firmware pin definitions")
+    synth.add_argument("--firmware", "-f", required=True, help="Path to firmware file or directory (.ino/.h/.c/.cpp)")
+    synth.add_argument("--out", "-o", required=True, help="Output directory for synth IR, JLCEDA JS builder, and report")
+    synth.add_argument("--name", help="Optional schematic project name")
+    synth.add_argument("--mcu", help="Target MCU ruleset (auto-inferred if omitted)")
+    synth.add_argument("--wifi", action="store_true", help="Treat Wi-Fi/BLE as active when validating ADC pins")
+    synth.add_argument("--no-auto-fix", action="store_true", help="Do not auto-remap unsafe firmware GPIOs during synthesis")
+    synth.add_argument("--apply-live", action="store_true", help="Execute builder script directly inside running JLCEDA Pro and verify 0-DRC")
+    synth.add_argument("--session", help="Optional explicit JLCEDA Pro sessionId for --apply-live")
+    synth.add_argument("--current-project", action="store_true", help="Draw into the currently open project instead of creating a new one")
+    synth.set_defaults(func=cmd_synth_sch)
 
     return parser
 

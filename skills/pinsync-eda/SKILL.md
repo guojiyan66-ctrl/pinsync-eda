@@ -1,11 +1,13 @@
 ---
 name: pinsync-eda
 description: >-
-  Audit JLCEDA / EasyEDA Pro schematics against embedded firmware (ESP32,
-  STM32F103, RP2040), detect MCU pin & electrical hazards (input-only pins,
-  strapping boot traps, ADC2/Wi-Fi conflicts, missing I2C pull-ups), generate
-  compilable BSP & hardware bring-up self-test firmware, and emit verified
-  10-grid-aligned JLCEDA Source API ECO writeback scripts.
+  Bidirectional JLCEDA / EasyEDA Pro schematic <-> embedded firmware agent
+  (ESP32, STM32F103, RP2040): audit schematics against firmware, detect MCU pin
+  & electrical hazards (input-only pins, strapping boot traps, ADC2/Wi-Fi
+  conflicts, missing I2C pull-ups), generate compilable BSP & bring-up self-test
+  firmware, emit verified 10-grid-aligned JLCEDA Source API ECO writeback
+  scripts, and synthesize clean 0-DRC schematics directly from firmware pin
+  definitions (`pinsync synth-sch`).
 ---
 
 # PinSync-EDA Agent Skill
@@ -58,3 +60,14 @@ pinsync agent-fix --source <path/to/project.eprj3> --firmware <path/to/firmware>
 pinsync gen-bsp --source tmp/ir.json --out tmp/bsp --verify
 ```
 When the user confirms applying schematic changes to an open JLCEDA Pro window, run `pinsync agent-fix ... --apply-live-eco` (or invoke `tmp/fix_out/apply_eco.js` through `lceda-pro invoke --code-file`) and report the post-ECO `sch_Drc.check` count.
+
+### Step 6: Code-to-Schematic Synthesis (Firmware → 0-DRC JLCEDA Schematic)
+When the user starts from embedded firmware (`board_pins.h` / `.ino` / `.c`) and wants to generate or redraw a clean schematic directly in JLCEDA Pro:
+```bash
+# Generate target IR + 10-grid JLCEDA Source API builder script (auto-remaps unsafe GPIOs):
+pinsync synth-sch --firmware <path/to/firmware> --wifi --out tmp/synth_out
+
+# Execute directly in a running JLCEDA Pro window and verify 0 DRC + 0 Lint + 0 Diff:
+pinsync synth-sch --firmware <path/to/firmware> --out tmp/synth_out --apply-live
+```
+This automatically synthesizes the MCU minimum system (decoupling caps + EN reset RC), auto-adds 4.7kOhm I2C pull-ups, groups SPI/I2S/I2C/Encoder/LED/ADC peripheral blocks onto non-overlapping 10-grid A4 zones, marks unused pins No-Connect, and verifies `sch_Drc.check` = 0.
