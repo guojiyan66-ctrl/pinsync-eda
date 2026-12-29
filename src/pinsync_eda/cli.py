@@ -11,11 +11,13 @@ import sys
 from typing import Any, Sequence
 
 from pinsync_eda import __version__
+from pinsync_eda.agent_loop import run_agent_fix
 from pinsync_eda.bsp_gen import detect_arduino_cli, generate_bsp
 from pinsync_eda.diff_engine import apply_firmware_pin_fixes, diff_schematic_and_firmware
 from pinsync_eda.extractors import extract_eprj3, extract_live_session, parse_protel2_netlist
 from pinsync_eda.ir import HardwareIR
 from pinsync_eda.linter import lint_hardware_ir
+from pinsync_eda.llm_client import ProviderConfig
 
 
 def _detect_eda_binary() -> str | None:
@@ -81,6 +83,35 @@ def _load_or_extract_ir(source: str | None, live: bool, session: str | None) -> 
     return extract_eprj3(src_path)
 
 
+def _load_provider(config_path: str | None, vendor_name: str | None) -> ProviderConfig | None:
+    if not config_path:
+        return None
+    raw = json.loads(Path(config_path).read_text(encoding="utf-8"))
+    providers = raw.get("providers", raw) if isinstance(raw, dict) else raw
+    if not isinstance(providers, list) or not providers:
+        raise SystemExit(f"No providers found in {config_path}")
+    chosen = None
+    if vendor_name:
+        for item in providers:
+            if str(item.get("vendor", "")).lower() == vendor_name.strip().lower():
+                chosen = item
+                break
+        if chosen is None:
+            raise SystemExit(f"Vendor '{vendor_name}' not found in {config_path}")
+    else:
+        chosen = providers[0]
+    return ProviderConfig(
+        vendor=chosen["vendor"],
+        protocol=chosen["protocol"],
+        model=chosen["model"],
+        base_url=chosen["base_url"],
+        api_key_env=chosen["api_key_env"],
+        temperature=float(chosen.get("temperature", 0.1)),
+        max_tokens=int(chosen.get("max_tokens", 2048)),
+        timeout_s=int(chosen.get("timeout_s", 90)),
+    )
+
+
 def cmd_extract(args: argparse.Namespace) -> int:
     ir = _load_or_extract_ir(args.source, args.live, args.session)
     if args.out:
@@ -136,7 +167,6 @@ def cmd_diff(args: argparse.Namespace) -> int:
     applied_fixes: list[dict[str, str]] = []
     if args.fix and not result.passed:
         applied_fixes = apply_firmware_pin_fixes(result, args.firmware)
-        # Re-run diff after patching to verify closed-loop convergence
         result = diff_schematic_and_firmware(
             ir,
             args.firmware,
@@ -174,6 +204,25 @@ def cmd_gen_bsp(args: argparse.Namespace) -> int:
     if args.verify and result.compile_passed is False:
         return 2
     return 0
+
+
+def cmd_agent_fix(args: argparse.Namespace) -> int:
+    ir = _load_or_extract_ir(args.source, args.live, args.session)
+    provider = _load_provider(args.provider_config, args.vendor)
+    report = run_agent_fix(
+        ir,
+        out_dir=args.out,
+        mcu=args.mcu,
+        firmware_path=args.firmware,
+        wifi_enabled=args.wifi,
+        provider=provider,
+        max_rounds=args.max_rounds,
+        apply_live_eco=args.apply_live_eco,
+        live_session_id=args.session,
+        verify_bsp=args.verify_bsp,
+    )
+    print(json.dumps(report.to_dict(), ensure_ascii=False, indent=2))
+    return 0 if report.converged else 2
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -226,6 +275,21 @@ def build_parser() -> argparse.ArgumentParser:
     gen.add_argument("--verify", action="store_true", help="Compile generated firmware with real toolchain (arduino-cli)")
     gen.add_argument("--fqbn", default="esp32:esp32:esp32", help="Arduino FQBN for --verify")
     gen.set_defaults(func=cmd_gen_bsp)
+
+    afix = sub.add_parser("agent-fix", help="Run closed-loop AI + deterministic self-healing and ECO script generation")
+    afix.add_argument("--source", "-s", help="Path to Hardware IR .json, .eprj3 directory, or Protel2 .net file")
+    afix.add_argument("--live", action="store_true", help="Extract live from JLCEDA Pro before healing")
+    afix.add_argument("--session", help="Optional explicit JLCEDA Pro sessionId")
+    afix.add_argument("--firmware", "-f", help="Optional firmware file/directory for bidirectional diff & patching")
+    afix.add_argument("--mcu", help="Target MCU ruleset override")
+    afix.add_argument("--wifi", action="store_true", help="Treat Wi-Fi/BLE as active")
+    afix.add_argument("--provider-config", help="Path to providers JSON (e.g. benchmarks/providers.example.json)")
+    afix.add_argument("--vendor", help="Vendor name inside --provider-config")
+    afix.add_argument("--max-rounds", type=int, default=3, help="Max LLM self-correction rounds")
+    afix.add_argument("--apply-live-eco", action="store_true", help="Execute generated ECO JS directly on running JLCEDA Pro")
+    afix.add_argument("--verify-bsp", action="store_true", help="Generate and compile-verify BSP after patching")
+    afix.add_argument("--out", "-o", required=True, help="Directory for patched IR, ECO script, and audit report")
+    afix.set_defaults(func=cmd_agent_fix)
 
     return parser
 
