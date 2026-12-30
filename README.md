@@ -74,6 +74,14 @@ pinsync synth-sch --firmware examples/case1_lx_player_esp32/firmware --name Musi
 
 ![码生图真机生成原理图](./docs/images/live_synth_music_player.png)
 
+### 存量原理图一键防遮挡优化（`pinsync tidy`）
+
+对**任意已有**嘉立创原理图（如 555 锂电呼吸灯板 `555锂电呼吸灯板_569892`），一键执行 `pinsync tidy --out tmp/tidy_out`：自动清除电源/直连导线上的重影文字、拉长左侧易压框短引线、将窄通道冲突标签通过 L 型折线自动避让、对齐离格节点，并在优化前后**数学比对全板网表连通性（0 处断线）+ `sch_Drc.check` 归零（6 警告 → 0 违规）**：
+
+| 优化前（6 项离格警告 + 多处标签压芯片/压电源符号/压三极管） | 优化后（`pinsync tidy`：0 DRC + 100% 电气等价 + 零文字压框） |
+|---|---|
+| ![555优化前](./docs/images/live_tidy_555_before.png) | ![555优化后](./docs/images/live_tidy_555_after.png) |
+
 ---
 
 ## 目标验收表
@@ -133,7 +141,10 @@ pinsync agent-fix --source examples/case3_esp32_traps/project.eprj3 --wifi --out
 # 6. 码生图（Code-to-Schematic）：从固件引脚定义一键在嘉立创 EDA 生成 0-DRC 规范原理图
 pinsync synth-sch --firmware examples/case1_lx_player_esp32/firmware --name MusicPlayer --out tmp/synth_out --apply-live
 
-# 7. 运行 5 案例多厂商大模型统一评测矩阵（自动输出 benchmarks/RESULTS.md）
+# 7. 存量原理图一键防遮挡优化（单源命名 + 动态引线 + 碰撞避让 + 电气等价校验 + 0 DRC）
+pinsync tidy --out tmp/tidy_out
+
+# 8. 运行 5 案例多厂商大模型统一评测矩阵（自动输出 benchmarks/RESULTS.md）
 python benchmarks/run_matrix.py --deterministic --verify-compile
 ```
 

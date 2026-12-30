@@ -76,3 +76,10 @@ pinsync synth-sch --firmware <path/to/firmware> --wifi --out tmp/synth_out
 pinsync synth-sch --firmware <path/to/firmware> --out tmp/synth_out --apply-live
 ```
 This automatically synthesizes the MCU minimum system (decoupling caps + EN reset RC), auto-adds 4.7kOhm I2C pull-ups, groups SPI/I2S/I2C/Encoder/LED/ADC peripheral blocks onto non-overlapping 10-grid A4 zones, marks unused pins No-Connect, and verifies `sch_Drc.check` = 0.
+
+### Step 7: Audit & Auto-Tidy Any Existing Live Schematic (`pinsync tidy`)
+When an existing JLCEDA Pro schematic has overlapping wire/label text, off-grid stubs, or colliding left-side labels:
+```bash
+pinsync tidy --out tmp/tidy_out
+```
+This removes redundant wire-level text on flag/label/pin-to-pin wires, dynamically resizes colliding left-side stubs, escapes narrow-corridor collisions via L-bends, snaps off-grid stubs to clean grid steps, verifies `sch_Drc.check` = 0, and mathematically proves 100% before/after netlist electrical equivalence.

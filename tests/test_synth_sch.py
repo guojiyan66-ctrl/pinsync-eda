@@ -10,6 +10,7 @@ from pinsync_eda.diff_engine import diff_schematic_and_firmware
 from pinsync_eda.ir import HardwareIR
 from pinsync_eda.rules_loader import load_drafting_standards
 from pinsync_eda.synth_sch import synthesize_schematic_from_firmware
+from pinsync_eda.tidy_sch import _compare_electrical_connectivity, generate_tidy_lceda_script
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
@@ -85,6 +86,16 @@ class TestSynthSchematic(unittest.TestCase):
         self.assertTrue(std["grid"]["enforce_10_grid"])
         self.assertTrue(std["net_naming"]["single_source_naming"])
         self.assertGreater(std["label_clearance"]["char_width_units"], 0)
+
+    def test_tidy_script_and_connectivity_equivalence(self) -> None:
+        from pinsync_eda.extractors import parse_protel2_netlist
+
+        script = generate_tidy_lceda_script()
+        self.assertIn("estimateLabelWidth", script)
+        self.assertIn("updateNetLabel", script)
+        self.assertIn("sch_Drc.check(true, false, true)", script)
+        ir555 = parse_protel2_netlist(REPO_ROOT / "examples" / "case0_555_breathing_led" / "LiIon_555_BreathingLED.net")
+        self.assertEqual(_compare_electrical_connectivity(ir555, ir555), [])
 
 
 if __name__ == "__main__":

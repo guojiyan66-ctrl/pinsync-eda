@@ -19,6 +19,7 @@ from pinsync_eda.ir import HardwareIR
 from pinsync_eda.linter import lint_hardware_ir
 from pinsync_eda.llm_client import ProviderConfig
 from pinsync_eda.synth_sch import synthesize_schematic_from_firmware
+from pinsync_eda.tidy_sch import tidy_live_schematic
 
 
 def _detect_eda_binary() -> str | None:
@@ -242,6 +243,15 @@ def cmd_synth_sch(args: argparse.Namespace) -> int:
     return 0 if report.converged else 2
 
 
+def cmd_tidy(args: argparse.Namespace) -> int:
+    report = tidy_live_schematic(
+        out_dir=args.out,
+        session_id=args.session,
+    )
+    print(json.dumps(report.to_dict(), ensure_ascii=False, indent=2))
+    return 0 if report.converged else 2
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="pinsync",
@@ -319,6 +329,11 @@ def build_parser() -> argparse.ArgumentParser:
     synth.add_argument("--session", help="Optional explicit JLCEDA Pro sessionId for --apply-live")
     synth.add_argument("--current-project", action="store_true", help="Draw into the currently open project instead of creating a new one")
     synth.set_defaults(func=cmd_synth_sch)
+
+    tidy = sub.add_parser("tidy", help="Audit and auto-optimize an existing live JLCEDA Pro schematic to eliminate label overlaps & grid warnings")
+    tidy.add_argument("--session", help="Optional explicit JLCEDA Pro sessionId")
+    tidy.add_argument("--out", "-o", required=True, help="Output directory for before/after screenshots, IR equivalence diff, and report")
+    tidy.set_defaults(func=cmd_tidy)
 
     return parser
 
