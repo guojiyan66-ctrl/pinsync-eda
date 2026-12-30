@@ -119,6 +119,9 @@ class TestDynamicDraftingInjection(unittest.TestCase):
         self.assertEqual(params["minLeftStubLength"], 50)
         self.assertEqual(params["rightStubLength"], 30)
         self.assertTrue(params["singleSourceNaming"])
+        self.assertTrue(params["forbidTextWireOverlap"])
+        self.assertTrue(params["repositionCollidingComponentAttributes"])
+        self.assertEqual(params["wireClearanceMargin"], 3)
 
     def test_all_three_js_generators_reflect_yaml_overrides(self) -> None:
         custom = {"charWidthUnits": 9.5, "minLeftStubLength": 70, "rightStubLength": 40}
@@ -155,6 +158,11 @@ class TestDynamicDraftingInjection(unittest.TestCase):
                 self.assertIn('"rightStubLength": 40', js)
                 self.assertIn("DRAFTING.charWidthUnits", js)
                 self.assertIn("DRAFTING.minLeftStubLength", js)
+
+        for label, js in (("tidy", tidy_js), ("synth", synth_js)):
+            with self.subTest(attr_clearance=label):
+                self.assertIn("repositionCollidingComponentAttributes", js)
+                self.assertIn("sch_SourcePrimitiveComponent.updateAttribute", js)
 
 
 class TestCliProjectFlag(unittest.TestCase):

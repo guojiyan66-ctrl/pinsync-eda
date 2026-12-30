@@ -23,6 +23,14 @@ label_clearance:
   vertical_pin_label_strategy: "l_bend_horizontal"  # 20 vertical + 20 horizontal stub before horizontal NetLabel
   rc_and_divider_topology: "horizontal_bridge"  # Route R->C or R_top->R_bot via a single stepped horizontal bridge wire carrying the NetLabel (zero T-junctions, zero DRC)
 
+wire_and_attribute_clearance:
+  forbid_text_wire_overlap: true  # Neither NetLabels nor component Designator/Name/Value may cross or touch any wire
+  reposition_colliding_component_attributes: true  # Auto-relocate colliding Designator/Name/Value via SCH_SourcePrimitiveComponent.updateAttribute
+  wire_clearance_margin: 3
+  pin_clearance_margin: 5
+  attribute_char_width_units: 7.4
+  attribute_text_height_units: 9
+
 pin_hygiene:
   mark_unused_mcu_pins_no_connect: true
   remove_orphan_wires_and_labels_on_eco: true

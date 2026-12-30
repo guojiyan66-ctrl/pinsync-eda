@@ -42,6 +42,8 @@ class TidyReport:
     wires_cleaned: int = 0
     stubs_resized: int = 0
     labels_escaped: int = 0
+    attrs_repositioned: int = 0
+    repositioned_attrs: list[dict[str, Any]] = field(default_factory=list)
     electrical_equivalence_verified: bool = False
     netlist_diffs: list[str] = field(default_factory=list)
     before_screenshot_path: str = ""
@@ -51,6 +53,294 @@ class TidyReport:
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
+
+
+def build_attribute_clearance_js_snippet() -> str:
+    """Reusable JLCEDA Source API JS pass that relocates component Designator/Name/Value
+    attributes whenever they collide with wires, pins, component bodies, flags, or labels.
+    Expects `identity`, `DRAFTING`, and `snap5`/`snap10` to exist in scope.
+    """
+    return r"""
+async function repositionCollidingComponentAttributes() {
+  if (!DRAFTING.repositionCollidingComponentAttributes) {
+    return { count: 0, moved: [] };
+  }
+
+  const snapGrid = (v) => Math.round(Number(v) / (DRAFTING.fineGridStep || 5)) * (DRAFTING.fineGridStep || 5);
+  const rectHit = (a, b) => !(a.maxX < b.minX || a.minX > b.maxX || a.maxY < b.minY || a.minY > b.maxY);
+  const segBox = (a, b, mx, my) => ({
+    minX: Math.min(a[0], b[0]) - mx,
+    minY: Math.min(a[1], b[1]) - my,
+    maxX: Math.max(a[0], b[0]) + mx,
+    maxY: Math.max(a[1], b[1]) + my,
+  });
+
+  function extractLinePts(line) {
+    const pts = [];
+    if (!Array.isArray(line)) return pts;
+    if (line.length > 0 && Array.isArray(line[0])) {
+      for (const seg of line) {
+        if (Array.isArray(seg) && seg.length >= 2) pts.push([Number(seg[0]), Number(seg[1])]);
+      }
+    } else {
+      for (let i = 0; i + 1 < line.length; i += 2) {
+        pts.push([Number(line[i]), Number(line[i + 1])]);
+      }
+    }
+    return pts;
+  }
+
+  // 1. Collect all parts, their exact pin leads, and padded body boxes
+  const parts = (await eda.sch_PrimitiveComponent.getAll('part')) || [];
+  const partMap = new Map();
+  const bodyBoxes = [];
+  const pinLeadBoxes = [];
+  const pinMargin = Number(DRAFTING.pinClearanceMargin || 5);
+  const wireMargin = Number(DRAFTING.wireClearanceMargin || 3);
+  const charW = Number(DRAFTING.attributeCharWidthUnits || 7.4);
+  const textH = Number(DRAFTING.attributeTextHeightUnits || 9);
+
+  for (const p of parts) {
+    const pid = p.getState_PrimitiveId();
+    const des = String(p.getState_Designator() || '');
+    const gRes = await eda.sch_SourcePin.getGeometry({ ...identity, primitiveId: pid });
+    if (!gRes.ok || !Array.isArray(gRes.value) || gRes.value.length === 0) continue;
+    const pins = gRes.value;
+    const bbox = pins[0].bodyBBox;
+    if (!bbox) continue;
+
+    // Multi-pin ICs/switches often draw their outer outline slightly past pin roots
+    // when pin roots sit flush against bbox edges (e.g. TP4056 top edge or MSK12C02 bottom edge).
+    const isMultiPin = pins.length >= 3;
+    const hasTopPins = pins.some(pin => pin.side === 'top');
+    const hasBotPins = pins.some(pin => pin.side === 'bottom');
+    const sidePins = pins.filter(pin => pin.side === 'left' || pin.side === 'right');
+    const maxSideY = sidePins.length ? Math.max(...sidePins.map(pin => Number(pin.y))) : -Infinity;
+    const minSideY = sidePins.length ? Math.min(...sidePins.map(pin => Number(pin.y))) : Infinity;
+
+    const padX = isMultiPin ? 2 : 1;
+    const padTop = isMultiPin
+      ? (!hasTopPins && (bbox.maxY - maxSideY) < 5 ? 20 : 3)
+      : 1;
+    const padBot = isMultiPin
+      ? (!hasBotPins && (minSideY - bbox.minY) < 15 ? 10 : 3)
+      : 1;
+    const bBox = {
+      partId: pid,
+      designator: des,
+      minX: bbox.minX - padX,
+      minY: bbox.minY - padBot,
+      maxX: bbox.maxX + padX,
+      maxY: bbox.maxY + padTop,
+    };
+    bodyBoxes.push(bBox);
+    partMap.set(pid, { id: pid, designator: des, bbox, pins, isMultiPin });
+
+    for (const pin of pins) {
+      const px = Number(pin.x), py = Number(pin.y);
+      let rx = px, ry = py;
+      if (pin.side === 'left') rx = bbox.minX;
+      else if (pin.side === 'right') rx = bbox.maxX;
+      else if (pin.side === 'top') ry = bbox.maxY;
+      else if (pin.side === 'bottom') ry = bbox.minY;
+      pinLeadBoxes.push(segBox([px, py], [rx, ry], pinMargin, pinMargin));
+    }
+  }
+
+  // 2. Collect ALL final wire segments on the sheet
+  const rawWires = (await eda.sch_PrimitiveWire.getAll()) || [];
+  const wireBoxes = [];
+  for (const w of rawWires) {
+    const pts = extractLinePts(w.getState_Line());
+    if (pts.length === 2) {
+      wireBoxes.push(segBox(pts[0], pts[1], wireMargin, wireMargin));
+    } else {
+      for (let i = 0; i + 1 < pts.length; i += 2) {
+        wireBoxes.push(segBox(pts[i], pts[i + 1], wireMargin, wireMargin));
+      }
+      // Also handle continuous polyline arrays (length >= 3 odd or chained)
+      if (pts.length >= 3) {
+        for (let i = 0; i + 1 < pts.length; i += 1) {
+          const dx = Math.abs(pts[i][0] - pts[i + 1][0]);
+          const dy = Math.abs(pts[i][1] - pts[i + 1][1]);
+          if (dx < 0.5 || dy < 0.5) {
+            wireBoxes.push(segBox(pts[i], pts[i + 1], wireMargin, wireMargin));
+          }
+        }
+      }
+    }
+  }
+
+  // 3. Collect Power/Ground flag boxes
+  const flags = (await eda.sch_PrimitiveComponent.getAll('netflag')) || [];
+  const flagBoxes = [];
+  for (const f of flags) {
+    const fx = Number(f.getState_X());
+    const fy = Number(f.getState_Y());
+    const fnet = String(f.getState_Net() || '');
+    const fw = Math.max(20, fnet.length * 6.5);
+    flagBoxes.push({ minX: fx - fw / 2, minY: fy - 12, maxX: fx + fw / 2, maxY: fy + 16 });
+  }
+
+  // 4. Collect all attributes, separate NetLabels vs Component Attributes
+  const allAttrs = (await eda.sch_PrimitiveAttribute.getAll()) || [];
+  const kvByParent = new Map();
+  const visibleCompAttrs = [];
+  const netLabelBoxes = [];
+
+  for (const a of allAttrs) {
+    const parentId = typeof a.getState_ParentPrimitiveId === 'function' ? a.getState_ParentPrimitiveId() : null;
+    const key = String(a.getState_Key() || '');
+    const val = String(a.getState_Value() || '');
+    const ax = Number(a.getState_X());
+    const ay = Number(a.getState_Y());
+    const valVis = typeof a.getState_ValueVisible === 'function' ? Boolean(a.getState_ValueVisible()) : false;
+
+    if (parentId && partMap.has(parentId)) {
+      if (!kvByParent.has(parentId)) kvByParent.set(parentId, {});
+      kvByParent.get(parentId)[key] = val;
+      if (valVis && (key === 'Designator' || key === 'Name' || key === 'Value') && Number.isFinite(ax) && Number.isFinite(ay)) {
+        visibleCompAttrs.push({
+          id: a.getState_PrimitiveId(),
+          parentId,
+          key,
+          rawVal: val,
+          x: ax,
+          y: ay,
+        });
+      }
+    } else if (key.toLowerCase() === 'name' && val && !val.startsWith('={') && Number.isFinite(ax) && Number.isFinite(ay)) {
+      const lw = Math.max(24, val.length * charW + 4);
+      netLabelBoxes.push({ minX: ax - 1, minY: ay, maxX: ax + lw, maxY: ay + textH });
+    }
+  }
+
+  function resolveText(parentId, rawVal) {
+    const m = String(rawVal || '').match(/^=\{(.+)\}$/);
+    if (!m) return String(rawVal || '');
+    const kv = kvByParent.get(parentId) || {};
+    return String(kv[m[1]] || rawVal);
+  }
+
+  function attrRect(x, y, text) {
+    const w = Math.max(14, String(text || '').length * charW);
+    return { minX: x - 1, minY: y, maxX: x + w, maxY: y + textH };
+  }
+
+  const placedAttrBoxes = [];
+
+  function isAttrClear(rect) {
+    if (rect.minX < 25 || rect.minY < 25) return false;
+    for (const b of wireBoxes) if (rectHit(rect, b)) return false;
+    for (const b of pinLeadBoxes) if (rectHit(rect, b)) return false;
+    for (const b of bodyBoxes) if (rectHit(rect, b)) return false;
+    for (const b of flagBoxes) if (rectHit(rect, b)) return false;
+    for (const b of netLabelBoxes) if (rectHit(rect, b)) return false;
+    for (const b of placedAttrBoxes) if (rectHit(rect, b)) return false;
+    return true;
+  }
+
+  const moved = [];
+  // Sort so Designator is evaluated before Name/Value for each component
+  visibleCompAttrs.sort((a, b) => {
+    if (a.parentId !== b.parentId) return a.parentId.localeCompare(b.parentId);
+    const rank = { Designator: 0, Name: 1, Value: 2 };
+    return (rank[a.key] ?? 9) - (rank[b.key] ?? 9);
+  });
+
+  for (const attr of visibleCompAttrs) {
+    const part = partMap.get(attr.parentId);
+    if (!part) continue;
+    const text = resolveText(attr.parentId, attr.rawVal);
+    if (!text) continue;
+    const curRect = attrRect(attr.x, attr.y, text);
+    if (isAttrClear(curRect)) {
+      placedAttrBoxes.push(curRect);
+      continue;
+    }
+
+    // Build clean 5-grid candidate positions near the parent component
+    const bbox = part.bbox;
+    const w = Math.max(14, text.length * charW);
+    const candidates = [];
+    const seen = new Set();
+    const pushCand = (cx, cy) => {
+      const sx = snapGrid(cx);
+      const sy = snapGrid(cy);
+      const k = `${sx},${sy}`;
+      if (seen.has(k)) return;
+      seen.add(k);
+      candidates.push({ x: sx, y: sy, dist: Math.hypot(sx - attr.x, sy - attr.y) });
+    };
+
+    // 1. Horizontal slides along the current row (e.g., sliding TP4056-42-ESOP8 right past Pin 3 vertical wire)
+    for (const dx of [10, 20, 30, 40, 50, 60, 70, 80, -10, -20, -30, -40, -50, -60, -80, -100, -120]) {
+      pushCand(attr.x + dx, attr.y);
+      pushCand(attr.x + dx, attr.y - 10);
+      pushCand(attr.x + dx, attr.y + 10);
+    }
+    // 2. Above the component (for multi-pin ICs whose top side pin equals maxY, give generous 25u clearance)
+    const topSidePins = part.pins.filter(p => p.side === 'left' || p.side === 'right');
+    const topPinY = topSidePins.length ? Math.max(...topSidePins.map(p => Number(p.y))) : bbox.maxY;
+    const aboveBase = (part.isMultiPin && Math.abs(topPinY - bbox.maxY) <= 2) ? bbox.maxY + 25 : bbox.maxY + 10;
+    for (const dy of [0, 10, 20, 30]) {
+      for (const cx of [bbox.minX, bbox.minX + 10, bbox.maxX + 10, bbox.minX - w - 10]) {
+        pushCand(cx, aboveBase + dy);
+      }
+    }
+    // 3. Below the component
+    for (const dy of [15, 25, 35, 45]) {
+      for (const cx of [bbox.minX, bbox.minX + 20, bbox.minX + 50, bbox.maxX + 10, bbox.minX - w - 10]) {
+        pushCand(cx, bbox.minY - dy);
+      }
+    }
+    // 4. Right and left of the component
+    for (const cy of [bbox.maxY - 10, (bbox.minY + bbox.maxY) / 2, bbox.minY, bbox.minY - 15]) {
+      pushCand(bbox.maxX + 10, cy);
+      pushCand(bbox.maxX + 25, cy);
+      pushCand(bbox.minX - w - 10, cy);
+      pushCand(bbox.minX - w - 25, cy);
+    }
+
+    candidates.sort((a, b) => a.dist - b.dist);
+    let chosen = null;
+    for (const cand of candidates) {
+      const r = attrRect(cand.x, cand.y, text);
+      if (isAttrClear(r)) {
+        chosen = { ...cand, rect: r };
+        break;
+      }
+    }
+
+    if (chosen) {
+      const upd = await eda.sch_SourcePrimitiveComponent.updateAttribute({
+        ...identity,
+        primitiveId: attr.parentId,
+        key: attr.key,
+        x: chosen.x,
+        y: chosen.y,
+        rotation: 0,
+      });
+      if (upd && upd.ok) {
+        placedAttrBoxes.push(chosen.rect);
+        moved.push({
+          designator: part.designator,
+          key: attr.key,
+          text,
+          from: [attr.x, attr.y],
+          to: [chosen.x, chosen.y],
+        });
+      } else {
+        placedAttrBoxes.push(curRect);
+      }
+    } else {
+      placedAttrBoxes.push(curRect);
+    }
+  }
+
+  return { count: moved.length, moved };
+}
+"""
 
 
 def generate_tidy_lceda_script(
@@ -231,19 +521,69 @@ function findLabelAt(pt, net) {
   return netLabels.find(l => samePt([l.x, l.y], pt, 4) && (!net || l.net === net)) || null;
 }
 
-// Track occupied label boxes so newly positioned labels never collide with each other or components
+// Track occupied label boxes, wire segments, pin leads, and flags so labels NEVER collide with wires or components
 const occupiedBoxes = [...compBoxes];
+
+function segBox(a, b, mx, my) {
+  return {
+    minX: Math.min(a[0], b[0]) - mx,
+    minY: Math.min(a[1], b[1]) - my,
+    maxX: Math.max(a[0], b[0]) + mx,
+    maxY: Math.max(a[1], b[1]) + my,
+  };
+}
+
+// Build live wire segment table (updated whenever a wire is re-routed)
+const wireSegMap = new Map();
+function setWireSegs(wireId, pts) {
+  const segs = [];
+  if (pts.length === 2) {
+    segs.push([pts[0], pts[1]]);
+  } else if (pts.length >= 3) {
+    for (let i = 0; i + 1 < pts.length; i += 1) {
+      const dx = Math.abs(pts[i][0] - pts[i + 1][0]);
+      const dy = Math.abs(pts[i][1] - pts[i + 1][1]);
+      if ((dx < 0.5 || dy < 0.5) && !samePt(pts[i], pts[i + 1], 0.5)) {
+        segs.push([pts[i], pts[i + 1]]);
+      }
+    }
+  }
+  wireSegMap.set(wireId, segs);
+}
+for (const w of wires) {
+  setWireSegs(w.id, w.pts);
+}
+
+// Power/Ground flag boxes so NetLabels never overlap Power/Ground symbols
+const flagObsBoxes = flagPts.map(f => {
+  const fw = Math.max(20, f.net.length * 6.5);
+  return { minX: f.x - fw / 2, minY: f.y - 12, maxX: f.x + fw / 2, maxY: f.y + 16 };
+});
 
 function labelBox(x, y, net) {
   const w = Math.max(30, String(net || '').length * 7.2 + 4);
-  // Keep vertical height strictly < 10 so adjacent 10-grid IC pins don't falsely block each other
-  return { minX: x - 1, minY: y - 1, maxX: x + w, maxY: y + 7 };
+  // Keep glyph box strictly above baseline (y + 1.5 .. y + 7.5) so host horizontal wire & adjacent 10-grid IC wires don't falsely collide
+  return { minX: x, minY: y + 1.5, maxX: x + w, maxY: y + 7.5 };
 }
 
-function boxFree(box, ignoreDesignator) {
+function boxFree(box, ignoreDesignator, ignoreWireId) {
   for (const occ of occupiedBoxes) {
     if (ignoreDesignator && occ.designator === ignoreDesignator) continue;
     if (rectIntersects(box, occ)) return false;
+  }
+  for (const fb of flagObsBoxes) {
+    if (rectIntersects(box, fb)) return false;
+  }
+  if (DRAFTING.forbidTextWireOverlap) {
+    for (const [wid, segs] of wireSegMap.entries()) {
+      if (ignoreWireId && wid === ignoreWireId) continue;
+      for (const [a, b] of segs) {
+        const isVert = Math.abs(a[0] - b[0]) < 0.5;
+        // Vertical crossing wires get generous 3u X clearance; horizontal wires get 1.5u Y clearance (preserves 10-grid IC pin spacing)
+        const sb = isVert ? segBox(a, b, 3, 1) : segBox(a, b, 1, 1.5);
+        if (rectIntersects(box, sb)) return false;
+      }
+    }
   }
   return true;
 }
@@ -302,20 +642,27 @@ for (const w of wires) {
   const pStart = w.pts[0];
   const pEnd = w.pts[w.pts.length - 1];
 
-  const pinA = findPinAt(pStart);
-  const pinB = findPinAt(pEnd);
-  const flagA = findFlagAt(pStart);
-  const flagB = findFlagAt(pEnd);
-  const lblA = findLabelAt(pStart, w.net);
-  const lblB = findLabelAt(pEnd, w.net);
+  const attachedPins = [];
+  for (const pt of w.pts) {
+    const p = findPinAt(pt);
+    if (p && !attachedPins.some(ep => ep.compId === p.compId && ep.pinId === p.pinId)) {
+      attachedPins.push(p);
+    }
+  }
+  const attachedFlags = w.pts.filter(pt => Boolean(findFlagAt(pt)));
+  const attachedLabels = netLabels.filter(l => w.pts.some(pt => samePt([l.x, l.y], pt, 4)));
 
-  // Case A: Single-pin 2-point stub wire ending at an explicit NetLabel (idempotent: skips already-clean stubs)
-  const isStubA = w.pts.length === 2 && pinA && !pinB && !flagA && !flagB && lblB && !handledLabelIds.has(lblB.id);
-  const isStubB = w.pts.length === 2 && pinB && !pinA && !flagA && !flagB && lblA && !handledLabelIds.has(lblA.id);
+  // Case A: Single-pin NetLabel wire (2-point OR existing multi-segment L-bend)
+  // Re-evaluates against component bodies, flags, AND all other wires (forbid_text_wire_overlap).
+  const singleStub =
+    attachedPins.length === 1 &&
+    attachedFlags.length === 0 &&
+    attachedLabels.length === 1 &&
+    !handledLabelIds.has(attachedLabels[0].id);
 
-  if (isStubA || isStubB) {
-    const pin = isStubA ? pinA : pinB;
-    const lbl = isStubA ? lblB : lblA;
+  if (singleStub) {
+    const pin = attachedPins[0];
+    const lbl = attachedLabels[0];
     handledLabelIds.add(lbl.id);
 
     const sx = snap5(pin.x);
@@ -323,16 +670,15 @@ for (const w of wires) {
     const net = lbl.net;
     const wNeed = estimateLabelWidth(net);
 
-    // Check if this stub is already clean (5-grid aligned, satisfies dynamic clearance, and non-overlapping)
-    // Note: w.getState_Net() always reports the inherited electrical net even when Wire.add omitted `net`.
+    // Check if this stub is already clean (5-grid aligned, clears pin/body, and does NOT overlap ANY other wire)
     const alreadyCleanLeft = pin.side === 'left' && Math.abs(sx - lbl.x) >= wNeed - 1 && Math.abs(sy - lbl.y) <= 1;
     const alreadyCleanRight = pin.side === 'right' && (lbl.x - sx) >= 20 && (lbl.x - sx) <= 35 && Math.abs(sy - lbl.y) <= 1;
+    const alreadyCleanMulti = w.pts.length > 2 && Math.abs(lbl.x - snap5(lbl.x)) <= 0.1 && Math.abs(lbl.y - snap5(lbl.y)) <= 0.1;
     const curBox = labelBox(lbl.x, lbl.y, net);
     const onGrid = Math.abs(lbl.x - snap5(lbl.x)) <= 0.1 && Math.abs(lbl.y - snap5(lbl.y)) <= 0.1;
-    // Detect whether a wire-level text attribute is also stamped at the midpoint (different from lbl.id)
     const midX = (sx + lbl.x) / 2, midY = (sy + lbl.y) / 2;
     const hasExtraMidAttr = netLabels.some(other => other.id !== lbl.id && other.net === net && samePt([other.x, other.y], [midX, midY], 12));
-    if (!hasExtraMidAttr && onGrid && (alreadyCleanLeft || alreadyCleanRight) && boxFree(curBox, null)) {
+    if (!hasExtraMidAttr && onGrid && (alreadyCleanLeft || alreadyCleanRight || alreadyCleanMulti) && boxFree(curBox, null, w.id)) {
       occupiedBoxes.push(curBox);
       continue;
     }
@@ -345,24 +691,26 @@ for (const w of wires) {
     if (pin.side === 'left') {
       const candX = sx - wNeed;
       const candBox = labelBox(candX, sy, net);
-      if (candX >= 35 && boxFree(candBox, null)) {
+      if (candX >= 35 && boxFree(candBox, null, w.id)) {
         newLine = [[sx, sy], [candX, sy]];
         newLx = candX;
         newLy = sy;
       } else {
-        // Collision detected to the left of this pin (e.g., R7 next to U2): escape via L-bend up/down!
+        // Collision detected to the left of this pin (component OR wire): escape via L-bend up/down!
         const escapes = [
           { dy: 30, dx: 20 },
           { dy: -30, dx: 20 },
           { dy: 40, dx: 20 },
           { dy: -40, dx: 20 },
+          { dy: 50, dx: 20 },
+          { dy: -50, dx: 20 },
           { dy: 20, dx: -wNeed },
         ];
         for (const esc of escapes) {
           const lx = sx - 15 + esc.dx;
           const ly = sy + esc.dy;
           const b = labelBox(lx, ly, net);
-          if (lx >= 35 && boxFree(b, null)) {
+          if (lx >= 35 && boxFree(b, null, w.id)) {
             newLine = [[sx, sy], [sx - 15, sy], [sx - 15, ly], [lx, ly]];
             newLx = lx;
             newLy = ly;
@@ -379,21 +727,28 @@ for (const w of wires) {
     } else if (pin.side === 'right') {
       const candX = sx + DRAFTING.rightStubLength;
       const candBox = labelBox(candX, sy, net);
-      if (boxFree(candBox, null)) {
+      if (boxFree(candBox, null, w.id)) {
         newLine = [[sx, sy], [candX, sy]];
         newLx = candX;
         newLy = sy;
       } else {
-        // Try shorter stub 20 or escape up/down
+        // Try shorter stub or escape up/down/left clear of adjacent components & vertical wires (e.g. R6 next to C4)
         const escapes = [
           { x0: sx + 20, dy: 0, lx: sx + 20 },
-          { x0: sx + 20, dy: 25, lx: sx + 30 },
-          { x0: sx + 20, dy: -25, lx: sx + 30 },
+          { x0: sx + 10, dy: 25, lx: sx + 20 },
+          { x0: sx + 10, dy: -25, lx: sx + 20 },
+          { x0: sx + 10, dy: 35, lx: sx + 15 },
+          { x0: sx + 10, dy: -35, lx: sx + 15 },
+          { x0: sx + 10, dy: 45, lx: sx + 15 },
+          { x0: sx + 10, dy: -45, lx: sx + 15 },
+          { x0: sx + 10, dy: 55, lx: sx + 15 },
+          { x0: sx + 10, dy: 35, lx: sx + 10 - wNeed },
+          { x0: sx + 10, dy: -35, lx: sx + 10 - wNeed },
         ];
         for (const esc of escapes) {
           const ly = sy + esc.dy;
           const b = labelBox(esc.lx, ly, net);
-          if (boxFree(b, null)) {
+          if (esc.lx >= 35 && boxFree(b, null, w.id)) {
             newLine = esc.dy === 0
               ? [[sx, sy], [esc.lx, sy]]
               : [[sx, sy], [esc.x0, sy], [esc.x0, ly], [esc.lx, ly]];
@@ -410,16 +765,49 @@ for (const w of wires) {
         }
       }
     } else if (pin.side === 'top') {
-      newLine = [[sx, sy], [sx, sy + 20], [sx + 15, sy + 20]];
-      newLx = sx + 15;
-      newLy = sy + 20;
+      const cands = [
+        { dy: 20, dx: 15 },
+        { dy: 30, dx: 15 },
+        { dy: 20, dx: -wNeed },
+      ];
+      for (const c of cands) {
+        const lx = sx + c.dx, ly = sy + c.dy;
+        if (lx >= 35 && boxFree(labelBox(lx, ly, net), null, w.id)) {
+          newLine = [[sx, sy], [sx, ly], [lx, ly]];
+          newLx = lx;
+          newLy = ly;
+          break;
+        }
+      }
+      if (!newLine) {
+        newLine = [[sx, sy], [sx, sy + 20], [sx + 15, sy + 20]];
+        newLx = sx + 15;
+        newLy = sy + 20;
+      }
     } else {
-      newLine = [[sx, sy], [sx, sy - 20], [sx + 15, sy - 20]];
-      newLx = sx + 15;
-      newLy = sy - 20;
+      const cands = [
+        { dy: -20, dx: 15 },
+        { dy: -30, dx: 15 },
+        { dy: -20, dx: -wNeed },
+      ];
+      for (const c of cands) {
+        const lx = sx + c.dx, ly = sy + c.dy;
+        if (lx >= 35 && boxFree(labelBox(lx, ly, net), null, w.id)) {
+          newLine = [[sx, sy], [sx, ly], [lx, ly]];
+          newLx = lx;
+          newLy = ly;
+          break;
+        }
+      }
+      if (!newLine) {
+        newLine = [[sx, sy], [sx, sy - 20], [sx + 15, sy - 20]];
+        newLx = sx + 15;
+        newLy = sy - 20;
+      }
     }
 
     occupiedBoxes.push(labelBox(newLx, newLy, net));
+    setWireSegs(w.id, newLine);
 
     // Replace wire (omitting `net` so no duplicate wire text is stamped) and update/recreate NetLabel
     const rmRes = await eda.sch_SourcePrimitiveWire.remove({ ...identity, primitiveId: w.id });
@@ -456,11 +844,8 @@ for (const w of wires) {
   }
 
   // Case B: Any other wire that has a wire-level `net` (e.g., flag-connected or pin-to-pin wire, including multi-segment polylines)
-  // NEVER drop an existing standalone NetLabel attached to a multi-segment L-bend wire:
-  // capture any attached labels first and restore them after recreating the wire!
-  const anyPinCount = w.pts.filter(pt => Boolean(findPinAt(pt))).length;
-  const anyFlagCount = w.pts.filter(pt => Boolean(findFlagAt(pt))).length;
-  const attachedLabels = netLabels.filter(l => w.pts.some(pt => samePt([l.x, l.y], pt, 4)));
+  const anyPinCount = attachedPins.length;
+  const anyFlagCount = attachedFlags.length;
   const hasOffGridPt = w.pts.some(([px, py]) => Math.abs(px - snap5(px)) > 0.1 || Math.abs(py - snap5(py)) > 0.1);
   const nearSnappedFlag = w.pts.some(pt => flagPts.some(f => samePt([f.x, f.y], pt, 4.5) && !samePt([f.x, f.y], pt, 0.2)));
 
@@ -518,6 +903,13 @@ for (const w of wires) {
   }
 }
 
+// Phase 2: Wait for consistent wire geometry, then relocate any component Designator/Name/Value
+// that collides with wires, pin leads, component bodies, flags, or NetLabels.
+if (wiresCleaned > 0) {
+  await eda.sch_Document.waitForAllDocsConsistent({ timeoutMs: 60000 });
+}
+const attrPass = await repositionCollidingComponentAttributes();
+
 await eda.sch_Document.save();
 const consistent = await eda.sch_Document.waitForAllDocsConsistent({ timeoutMs: 60000 });
 const afterDrc = await eda.sch_Drc.check(true, false, true);
@@ -533,11 +925,13 @@ return {
   wiresCleaned,
   stubsResized,
   labelsEscaped,
+  attrsRepositioned: attrPass.count,
+  repositionedAttrs: attrPass.moved,
   beforePngB64,
   afterPngB64,
 };
 """
-    return header + body
+    return header + build_attribute_clearance_js_snippet() + "\n" + body
 
 
 def _pin_connectivity_signature(ir: HardwareIR) -> dict[str, set[tuple[str, str]]]:
@@ -634,6 +1028,8 @@ def tidy_live_schematic(
         wires_cleaned=int(val.get("wiresCleaned", 0)),
         stubs_resized=int(val.get("stubsResized", 0)),
         labels_escaped=int(val.get("labelsEscaped", 0)),
+        attrs_repositioned=int(val.get("attrsRepositioned", 0)),
+        repositioned_attrs=list(val.get("repositionedAttrs") or []),
         electrical_equivalence_verified=(len(diffs) == 0),
         netlist_diffs=diffs,
         before_screenshot_path=before_png_path,

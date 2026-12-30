@@ -192,6 +192,11 @@ def get_drafting_params(
     grid = raw.get("grid") if isinstance(raw.get("grid"), dict) else {}
     naming = raw.get("net_naming") if isinstance(raw.get("net_naming"), dict) else {}
     clearance = raw.get("label_clearance") if isinstance(raw.get("label_clearance"), dict) else {}
+    wire_attr = (
+        raw.get("wire_and_attribute_clearance")
+        if isinstance(raw.get("wire_and_attribute_clearance"), dict)
+        else {}
+    )
     hygiene = raw.get("pin_hygiene") if isinstance(raw.get("pin_hygiene"), dict) else {}
 
     grid_step = int(grid.get("step", 10))
@@ -207,6 +212,14 @@ def get_drafting_params(
         "minLeftStubLength": int(clearance.get("min_left_stub_length", 50)),
         "rightStubLength": int(clearance.get("right_stub_length", 30)),
         "rightComponentMinGap": int(clearance.get("right_component_min_gap", 40)),
+        "forbidTextWireOverlap": bool(wire_attr.get("forbid_text_wire_overlap", True)),
+        "repositionCollidingComponentAttributes": bool(
+            wire_attr.get("reposition_colliding_component_attributes", True)
+        ),
+        "wireClearanceMargin": float(wire_attr.get("wire_clearance_margin", 3)),
+        "pinClearanceMargin": float(wire_attr.get("pin_clearance_margin", 5)),
+        "attributeCharWidthUnits": float(wire_attr.get("attribute_char_width_units", 7.4)),
+        "attributeTextHeightUnits": float(wire_attr.get("attribute_text_height_units", 9)),
         "markUnusedMcuPinsNoConnect": bool(hygiene.get("mark_unused_mcu_pins_no_connect", True)),
         "removeOrphanWiresOnEco": bool(hygiene.get("remove_orphan_wires_and_labels_on_eco", True)),
     }
