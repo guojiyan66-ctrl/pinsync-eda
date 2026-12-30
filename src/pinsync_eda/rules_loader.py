@@ -197,6 +197,11 @@ def get_drafting_params(
         if isinstance(raw.get("wire_and_attribute_clearance"), dict)
         else {}
     )
+    framing = (
+        raw.get("module_framing")
+        if isinstance(raw.get("module_framing"), dict)
+        else {}
+    )
     hygiene = raw.get("pin_hygiene") if isinstance(raw.get("pin_hygiene"), dict) else {}
 
     grid_step = int(grid.get("step", 10))
@@ -227,6 +232,19 @@ def get_drafting_params(
         "powerFlagLabelOffset": int(wire_attr.get("power_flag_label_offset", 15)),
         "attributeCharWidthUnits": float(wire_attr.get("attribute_char_width_units", 7.4)),
         "attributeTextHeightUnits": float(wire_attr.get("attribute_text_height_units", 9)),
+        "enableModuleFrames": bool(framing.get("enable_module_frames", True)),
+        "frameLineType": int(framing.get("frame_line_type", 1)),
+        "frameLineWidth": float(framing.get("frame_line_width", 1)),
+        "frameCornerRadius": float(framing.get("frame_corner_radius", 6)),
+        "frameColor": str(framing.get("frame_color", "#4A6B8A")),
+        "frameFillColor": str(framing.get("frame_fill_color", "none")),
+        "framePaddingX": float(framing.get("frame_padding_x", 12)),
+        "framePaddingY": float(framing.get("frame_padding_y", 12)),
+        "titleFontSize": float(framing.get("title_font_size", 14)),
+        "titleColor": str(framing.get("title_color", "#1F4E79")),
+        "titleBold": bool(framing.get("title_bold", True)),
+        "titleOffsetY": float(framing.get("title_offset_y", 5)),
+        "minFrameGutter": float(framing.get("min_frame_gutter", 10)),
         "markUnusedMcuPinsNoConnect": bool(hygiene.get("mark_unused_mcu_pins_no_connect", True)),
         "removeOrphanWiresOnEco": bool(hygiene.get("remove_orphan_wires_and_labels_on_eco", True)),
     }

@@ -129,6 +129,13 @@ class TestDynamicDraftingInjection(unittest.TestCase):
         self.assertTrue(params["repositionCollidingComponentAttributes"])
         self.assertEqual(params["wireClearanceMargin"], 3)
         self.assertEqual(params["powerFlagLabelOffset"], 15)
+        self.assertTrue(params["enableModuleFrames"])
+        self.assertEqual(params["frameLineType"], 1)
+        self.assertEqual(params["frameColor"], "#4A6B8A")
+        self.assertEqual(params["frameFillColor"], "none")
+        self.assertEqual(params["titleColor"], "#1F4E79")
+        self.assertEqual(params["titleFontSize"], 14)
+        self.assertTrue(params["titleBold"])
 
     def test_all_three_js_generators_reflect_yaml_overrides(self) -> None:
         custom = {"charWidthUnits": 9.5, "minLeftStubLength": 70, "rightStubLength": 40}
@@ -170,6 +177,9 @@ class TestDynamicDraftingInjection(unittest.TestCase):
             with self.subTest(attr_clearance=label):
                 self.assertIn("repositionCollidingComponentAttributes", js)
                 self.assertIn("sch_SourcePrimitiveComponent.updateAttribute", js)
+                self.assertIn("drawModularCircuitFrames", js)
+                self.assertIn("sch_PrimitiveRectangle.create", js)
+                self.assertIn("sch_PrimitiveText.create", js)
 
 
 class TestCliProjectFlag(unittest.TestCase):

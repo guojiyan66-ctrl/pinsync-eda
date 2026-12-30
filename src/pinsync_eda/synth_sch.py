@@ -32,7 +32,10 @@ from pinsync_eda.firmware_parser import FirmwarePinBinding, parse_firmware_path
 from pinsync_eda.ir import ComponentIR, HardwareIR, NetIR, PinRef
 from pinsync_eda.linter import lint_hardware_ir
 from pinsync_eda.rules_loader import get_drafting_params, load_mcu_rules
-from pinsync_eda.tidy_sch import build_attribute_clearance_js_snippet
+from pinsync_eda.tidy_sch import (
+    build_attribute_clearance_js_snippet,
+    build_module_framing_js_snippet,
+)
 
 # Verified LCSC Basic / Standard parts (tested on JLCEDA Pro v4.1.148)
 LCSC_PARTS = {
@@ -1007,7 +1010,12 @@ if (desiredNetLabelAligns.length > 0) {{
   await eda.sch_Document.waitForAllDocsConsistent({{ timeoutMs: 60000 }});
 }}
 {build_attribute_clearance_js_snippet()}
+{build_module_framing_js_snippet()}
 const attrPass = await repositionCollidingComponentAttributes();
+if (attrPass.count > 0) {{
+  await eda.sch_Document.waitForAllDocsConsistent({{ timeoutMs: 60000 }});
+}}
+const framePass = await drawModularCircuitFrames();
 
 await eda.sch_Document.save();
 const consistent = await eda.sch_Document.waitForAllDocsConsistent({{ timeoutMs: 60000 }});
