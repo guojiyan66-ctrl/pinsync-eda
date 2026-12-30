@@ -185,8 +185,14 @@ async function repositionCollidingComponentAttributes() {
     const frot = typeof f.getState_Rotation === 'function' ? Number(f.getState_Rotation() || 0) : 0;
     const fnet = String(f.getState_Net() || '');
     flagMap.set(fid, { id: fid, x: fx, y: fy, rot: frot, net: fnet });
-    const fw = Math.max(20, fnet.length * 6.5);
-    flagBoxes.push({ minX: fx - fw / 2, minY: fy - 12, maxX: fx + fw / 2, maxY: fy + 22 });
+    const isGndFlag = /^(A|D|P)?GND\d*$|^VSS\d*$/i.test(fnet);
+    const fw = Math.max(24, fnet.length * 6.8);
+    flagBoxes.push({
+      minX: fx - fw / 2,
+      minY: isGndFlag ? fy - 22 : fy - 12,
+      maxX: fx + fw / 2,
+      maxY: isGndFlag ? fy + 4 : fy + 22,
+    });
   }
 
   // 4. Collect all attributes, separate NetLabels vs Component Attributes vs Power Flag Name Attributes
@@ -444,12 +450,12 @@ async function drawModularCircuitFrames(explicitGroups = null) {
   function measureTextWidth(text, isNetLabel = false) {
     let w = 0;
     for (const ch of String(text || '')) {
-      if (/[():\-., I1il|!]/.test(ch)) w += isNetLabel ? 3.8 : 2.8;
-      else if (/[A-Z0-9_#]/.test(ch)) w += isNetLabel ? 5.6 : 4.2;
-      else if (/[\u4e00-\u9fff]/.test(ch)) w += isNetLabel ? 10.5 : 10.0;
-      else w += isNetLabel ? 4.8 : 3.6;
+      if (/[():\-., I1il|!]/.test(ch)) w += isNetLabel ? 4.4 : 3.0;
+      else if (/[A-Z0-9_#]/.test(ch)) w += isNetLabel ? 7.4 : 5.0;
+      else if (/[\u4e00-\u9fff]/.test(ch)) w += isNetLabel ? 11.0 : 10.5;
+      else w += isNetLabel ? 6.0 : 4.2;
     }
-    return Math.max(12, w);
+    return Math.max(14, w + (isNetLabel ? 4 : 2));
   }
 
   function extractLinePts(line) {
@@ -725,6 +731,7 @@ async function drawModularCircuitFrames(explicitGroups = null) {
           partIds: memParts,
           signalNets: new Set(),
           explicitTitle: grp.title || '',
+          targetBox: grp.targetBox || null,
         });
       }
       for (const cl of clusters) {
@@ -958,26 +965,47 @@ async function drawModularCircuitFrames(explicitGroups = null) {
   }
 
   // Sort clusters in textbook reading order: top-to-bottom horizontal rows, left-to-right within each row
-  const maxTopY = Math.max(...clusters.map((c) => c.rawBox.maxY));
-  clusters.sort((a, b) => {
-    const rowA = Math.floor((maxTopY - a.rawBox.maxY + 40) / 200);
-    const rowB = Math.floor((maxTopY - b.rawBox.maxY + 40) / 200);
-    if (rowA !== rowB) return rowA - rowB;
-    return a.rawBox.minX - b.rawBox.minX;
-  });
+  const hasExplicitTargetBoxes = clusters.every((cl) => cl.targetBox && Number.isFinite(cl.targetBox.minX));
+  if (hasExplicitTargetBoxes) {
+    clusters.sort((a, b) => {
+      if (Math.abs(b.targetBox.maxY - a.targetBox.maxY) > 20) return b.targetBox.maxY - a.targetBox.maxY;
+      return a.targetBox.minX - b.targetBox.minX;
+    });
+  } else {
+    const maxTopY = Math.max(...clusters.map((c) => c.rawBox.maxY));
+    clusters.sort((a, b) => {
+      const rowA = Math.floor((maxTopY - a.rawBox.maxY + 40) / 200);
+      const rowB = Math.floor((maxTopY - b.rawBox.maxY + 40) / 200);
+      if (rowA !== rowB) return rowA - rowB;
+      return a.rawBox.minX - b.rawBox.minX;
+    });
+  }
 
-  // Compute padded frame boxes
-  const frames = clusters.map((cl, idx) => ({
-    idx,
-    cl,
-    title: `${idx + 1}. ${cl.explicitTitle || inferModuleBaseName(cl)}`,
-    box: {
+  // Compute padded frame boxes (honoring packer targetBox when supplied while guaranteeing full enclosure of real primitives)
+  const frames = clusters.map((cl, idx) => {
+    const natural = {
       minX: snapGrid(cl.rawBox.minX - padX),
       minY: snapGrid(cl.rawBox.minY - padY),
       maxX: snapGrid(cl.rawBox.maxX + padX),
       maxY: snapGrid(cl.rawBox.maxY + padY),
-    },
-  }));
+    };
+    const box = cl.targetBox
+      ? {
+          minX: Math.min(snapGrid(cl.targetBox.minX), snapGrid(cl.rawBox.minX - 8)),
+          minY: Math.min(snapGrid(cl.targetBox.minY), snapGrid(cl.rawBox.minY - 8)),
+          maxX: Math.max(snapGrid(cl.targetBox.maxX), snapGrid(cl.rawBox.maxX + 8)),
+          maxY: Math.max(snapGrid(cl.targetBox.maxY), snapGrid(cl.rawBox.maxY + 8)),
+        }
+      : natural;
+    return {
+      idx,
+      cl,
+      title: `${idx + 1}. ${cl.explicitTitle || inferModuleBaseName(cl)}`,
+      box,
+    };
+  });
+
+  if (!hasExplicitTargetBoxes) {
 
   // Aesthetic grid alignment 1: align top edges (and optionally bottom edges when level) of frames in the same horizontal row
   const topMaxY = Math.max(...frames.map((f) => f.box.maxY));
@@ -1151,6 +1179,7 @@ async function drawModularCircuitFrames(explicitGroups = null) {
       }
     }
   }
+  } // end if (!hasExplicitTargetBoxes)
 
   const targetSpecs = frames.map((f) => ({
     title: f.title,

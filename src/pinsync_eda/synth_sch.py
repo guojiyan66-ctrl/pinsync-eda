@@ -71,6 +71,33 @@ class SynthBlock:
 
 
 @dataclass
+class LayoutSlot:
+    slot_id: str
+    title: str
+    row: int  # 0 = top (Y: 470..790), 1 = bottom (Y: 205..425), 2 = overflow-left (Y: 40..180)
+    min_x: int
+    min_y: int
+    max_x: int
+    max_y: int
+    min_width: int
+    weight: float
+    kind: str
+    block_indices: list[int] = field(default_factory=list)
+    designators: list[str] = field(default_factory=list)
+
+    @property
+    def width(self) -> int:
+        return self.max_x - self.min_x
+
+    @property
+    def height(self) -> int:
+        return self.max_y - self.min_y
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+@dataclass
 class SynthPinRemap:
     signal: str
     old_gpio: str
@@ -212,7 +239,7 @@ def _plan_blocks(
     led_idx = 1
     u_idx = 2
 
-    # 1. I2C bus (always auto-add 4.7kOhm pull-ups + OLED 4P header or BME280)
+    # 1. I2C bus (always auto-add 4.7kOhm pull-ups + BME280 and/or OLED 4P header; both supported simultaneously!)
     if "I2C_SDA" in by_role and "I2C_SCL" in by_role:
         sda, scl = by_role["I2C_SDA"], by_role["I2C_SCL"]
         consumed_nets.update([sda, scl])
@@ -226,17 +253,11 @@ def _plan_blocks(
                 designators=[r_sda, r_scl],
             )
         )
-        if _OLED_HINT_RE.search(sda) or _OLED_HINT_RE.search(scl) or _OLED_HINT_RE.search(firmware_text_hint):
-            blocks.append(
-                SynthBlock(
-                    kind="i2c_oled_hdr",
-                    label="I2C OLED 4-Pin Header",
-                    signals={"SDA": sda, "SCL": scl},
-                    designators=[f"J{j_idx}"],
-                )
-            )
-            j_idx += 1
-        elif _BME_HINT_RE.search(firmware_text_hint):
+        has_oled = bool(
+            _OLED_HINT_RE.search(sda) or _OLED_HINT_RE.search(scl) or _OLED_HINT_RE.search(firmware_text_hint)
+        )
+        has_bme = bool(_BME_HINT_RE.search(firmware_text_hint))
+        if has_bme:
             blocks.append(
                 SynthBlock(
                     kind="i2c_bme280",
@@ -246,7 +267,17 @@ def _plan_blocks(
                 )
             )
             u_idx += 1
-        else:
+        if has_oled:
+            blocks.append(
+                SynthBlock(
+                    kind="i2c_oled_hdr",
+                    label="I2C OLED 4-Pin Header",
+                    signals={"SDA": sda, "SCL": scl},
+                    designators=[f"J{j_idx}"],
+                )
+            )
+            j_idx += 1
+        if not has_bme and not has_oled:
             blocks.append(
                 SynthBlock(
                     kind="i2c_oled_hdr",
@@ -620,6 +651,374 @@ def _build_target_ir(
     )
 
 
+def _snap5_int(v: float) -> int:
+    return int(round(v / 5.0) * 5)
+
+
+def _friendly_gpio_title(sig: str) -> str:
+    up = sig.upper()
+    if any(k in up for k in ("BUZZER", "BEEP", "SPEAKER")):
+        return "蜂鸣器接口"
+    if "RELAY" in up:
+        return "继电器控制接口"
+    if any(k in up for k in ("BTN", "KEY", "SW", "BUTTON")):
+        return "按键接口"
+    if any(k in up for k in ("PWM", "MOTOR", "FAN", "SERVO")):
+        return "驱动输出接口"
+    return f"GPIO 外设接口 ({sig})"
+
+
+def _pack_row(
+    items: list[LayoutSlot],
+    *,
+    x0: int,
+    x1: int,
+    y0: int,
+    y1: int,
+    row_idx: int,
+    gutter: int = 20,
+) -> list[LayoutSlot]:
+    """Pack a horizontal row of modules across [x0, x1] with exact uniform `gutter`."""
+    if not items:
+        return []
+    n = len(items)
+    avail = (x1 - x0) - gutter * (n - 1)
+    total_min = sum(it.min_width for it in items)
+    total_weight = sum(max(0.1, it.weight) for it in items)
+    slack = max(0, avail - total_min)
+
+    cur_x = x0
+    packed: list[LayoutSlot] = []
+    for idx, it in enumerate(items):
+        if idx == n - 1:
+            end_x = x1
+        else:
+            raw_w = it.min_width + slack * (max(0.1, it.weight) / total_weight)
+            w = max(it.min_width, _snap5_int(raw_w))
+            # Leave at least min_width + gutter for every remaining item
+            rem_min = sum(r.min_width for r in items[idx + 1 :]) + gutter * (n - 1 - idx)
+            max_end = x1 - rem_min
+            end_x = min(cur_x + w, max_end)
+            end_x = max(cur_x + it.min_width, _snap5_int(end_x))
+        packed.append(
+            LayoutSlot(
+                slot_id=it.slot_id,
+                title=it.title,
+                row=row_idx,
+                min_x=cur_x,
+                min_y=y0,
+                max_x=end_x,
+                max_y=y1,
+                min_width=it.min_width,
+                weight=it.weight,
+                kind=it.kind,
+                block_indices=list(it.block_indices),
+                designators=list(it.designators),
+            )
+        )
+        cur_x = end_x + gutter
+    return packed
+
+
+def _snap_bottom_to_top_grid(
+    top_slots: list[LayoutSlot],
+    bot_slots: list[LayoutSlot],
+    *,
+    gutter: int = 20,
+) -> list[LayoutSlot]:
+    """Align Row 2 column boundaries directly to Row 1 vertical grid lines when feasible."""
+    if not top_slots or not bot_slots:
+        return bot_slots
+
+    # Case A: Same number of columns in Row 1 and Row 2 -> 1-to-1 flush alignment
+    if len(top_slots) == len(bot_slots):
+        if all(b.min_width <= t.width for b, t in zip(bot_slots, top_slots)):
+            for b, t in zip(bot_slots, top_slots):
+                b.min_x = t.min_x
+                b.max_x = t.max_x
+            return bot_slots
+
+    # Case B: 3 top columns & 4 bottom modules -> find a top column (preferring center col 1) whose 2-way split fits all 4 bottom modules
+    if len(top_slots) == 3 and len(bot_slots) == 4:
+        for split_idx in (1, 0, 2):
+            t_split = top_slots[split_idx]
+            half_w = _snap5_int((t_split.width - gutter) / 2.0)
+            left_half = (t_split.min_x, t_split.min_x + half_w)
+            right_half = (t_split.min_x + half_w + gutter, t_split.max_x)
+            candidate_spans: list[tuple[int, int]] = []
+            for i, t in enumerate(top_slots):
+                if i == split_idx:
+                    candidate_spans.append(left_half)
+                    candidate_spans.append(right_half)
+                else:
+                    candidate_spans.append((t.min_x, t.max_x))
+            if all(b.min_width <= (sp[1] - sp[0]) for b, sp in zip(bot_slots, candidate_spans)):
+                for b, sp in zip(bot_slots, candidate_spans):
+                    b.min_x, b.max_x = sp
+                return bot_slots
+
+    return bot_slots
+
+
+def plan_layout_slots(blocks: list[SynthBlock], *, mcu: str = "esp32-wroom-32") -> list[LayoutSlot]:
+    """Dynamic two-row textbook A4 layout packer (Row 1: Power/MCU/Primary Bus, Row 2: Peripherals).
+
+    Guarantees:
+    - Exact 20u uniform horizontal gutters within every row.
+    - Full row-height alignment (Row 1: Y 470..790, Row 2: Y 205..425).
+    - Strict 15u+ clearance above the A4 bottom-right title block (X >= 460, Y <= 190).
+    - Cross-row vertical column snapping whenever column counts align (e.g. 3/3 or 3/4).
+    """
+    canvas_x0, canvas_x1 = 45, 1135
+    gutter = 20
+    row0_y0, row0_y1 = 470, 790
+    row1_y0, row1_y1 = 205, 425
+    row2_y0, row2_y1 = 40, 180
+
+    mcu_label = "ESP32 主控核心" if mcu.lower().startswith("esp32") else f"{mcu.upper()} 主控核心"
+
+    # Separate special coupled blocks (I2C pullups + primary I2C sensor/OLED)
+    i2c_pullup_idx = next((i for i, b in enumerate(blocks) if b.kind == "i2c_pullups"), None)
+    bme_idx = next((i for i, b in enumerate(blocks) if b.kind == "i2c_bme280"), None)
+    oled_idx = next((i for i, b in enumerate(blocks) if b.kind == "i2c_oled_hdr"), None)
+
+    consumed: set[int] = set()
+    top_items: list[LayoutSlot] = [
+        LayoutSlot(
+            slot_id="power_reset",
+            title="电源去耦与复位电路",
+            row=0,
+            min_x=0,
+            min_y=row0_y0,
+            max_x=0,
+            max_y=row0_y1,
+            min_width=255,
+            weight=1.0,
+            kind="power_reset",
+            block_indices=[0],
+            designators=["C1", "C2", "R1", "C3"],
+        ),
+        LayoutSlot(
+            slot_id="mcu_core",
+            title=mcu_label,
+            row=0,
+            min_x=0,
+            min_y=row0_y0,
+            max_x=0,
+            max_y=row0_y1,
+            min_width=365,
+            weight=1.45,
+            kind="mcu_core",
+            block_indices=[0],
+            designators=["U1"],
+        ),
+    ]
+    consumed.add(0)
+
+    # Top-Right primary bus slot (I2C BME280+Pullups or OLED+Pullups)
+    if i2c_pullup_idx is not None and bme_idx is not None:
+        consumed.update([i2c_pullup_idx, bme_idx])
+        top_items.append(
+            LayoutSlot(
+                slot_id="i2c_bme280_bus",
+                title="BME280 温湿度与 I2C 上拉",
+                row=0,
+                min_x=0,
+                min_y=row0_y0,
+                max_x=0,
+                max_y=row0_y1,
+                min_width=385,
+                weight=1.55,
+                kind="i2c_bme280_bus",
+                block_indices=[i2c_pullup_idx, bme_idx],
+                designators=list(blocks[i2c_pullup_idx].designators) + list(blocks[bme_idx].designators),
+            )
+        )
+    elif i2c_pullup_idx is not None and oled_idx is not None:
+        consumed.update([i2c_pullup_idx, oled_idx])
+        title = "OLED 显示与 I2C 上拉" if "OLED" in blocks[oled_idx].label.upper() else "I2C 接口与总线上拉"
+        top_items.append(
+            LayoutSlot(
+                slot_id="i2c_oled_bus",
+                title=title,
+                row=0,
+                min_x=0,
+                min_y=row0_y0,
+                max_x=0,
+                max_y=row0_y1,
+                min_width=320,
+                weight=1.3,
+                kind="i2c_oled_bus",
+                block_indices=[i2c_pullup_idx, oled_idx],
+                designators=list(blocks[i2c_pullup_idx].designators) + list(blocks[oled_idx].designators),
+            )
+        )
+    elif i2c_pullup_idx is not None:
+        consumed.add(i2c_pullup_idx)
+        top_items.append(
+            LayoutSlot(
+                slot_id="i2c_pullups_only",
+                title="I2C 总线上拉电路",
+                row=0,
+                min_x=0,
+                min_y=row0_y0,
+                max_x=0,
+                max_y=row0_y1,
+                min_width=240,
+                weight=1.0,
+                kind="i2c_pullups_only",
+                block_indices=[i2c_pullup_idx],
+                designators=list(blocks[i2c_pullup_idx].designators),
+            )
+        )
+
+    # Row 2 peripheral modules ordered left-to-right by ergonomic reading flow
+    order_rank = {
+        "encoder_hdr": 10,
+        "i2c_oled_hdr": 15,
+        "led": 20,
+        "gpio_hdr": 30,
+        "i2s_hdr": 40,
+        "spi_hdr": 50,
+        "adc_divider": 90,
+    }
+    bot_candidates: list[tuple[int, int, LayoutSlot]] = []
+    for idx, blk in enumerate(blocks):
+        if idx in consumed:
+            continue
+        if blk.kind == "encoder_hdr":
+            slot = LayoutSlot(
+                slot_id=f"encoder_{idx}",
+                title="旋转编码器接口",
+                row=1,
+                min_x=0,
+                min_y=row1_y0,
+                max_x=0,
+                max_y=row1_y1,
+                min_width=210,
+                weight=1.1,
+                kind="encoder_hdr",
+                block_indices=[idx],
+                designators=list(blk.designators),
+            )
+        elif blk.kind == "i2c_oled_hdr":
+            slot = LayoutSlot(
+                slot_id=f"oled_{idx}",
+                title="OLED 显示接口",
+                row=1,
+                min_x=0,
+                min_y=row1_y0,
+                max_x=0,
+                max_y=row1_y1,
+                min_width=200,
+                weight=1.0,
+                kind="i2c_oled_only",
+                block_indices=[idx],
+                designators=list(blk.designators),
+            )
+        elif blk.kind == "led":
+            slot = LayoutSlot(
+                slot_id=f"led_{idx}",
+                title="状态指示灯电路",
+                row=1,
+                min_x=0,
+                min_y=row1_y0,
+                max_x=0,
+                max_y=row1_y1,
+                min_width=165,
+                weight=0.85,
+                kind="led",
+                block_indices=[idx],
+                designators=list(blk.designators),
+            )
+        elif blk.kind == "gpio_hdr":
+            sig = blk.signals.get("SIG", "GPIO")
+            slot = LayoutSlot(
+                slot_id=f"gpio_{idx}",
+                title=_friendly_gpio_title(sig),
+                row=1,
+                min_x=0,
+                min_y=row1_y0,
+                max_x=0,
+                max_y=row1_y1,
+                min_width=165,
+                weight=0.85,
+                kind="gpio_hdr",
+                block_indices=[idx],
+                designators=list(blk.designators),
+            )
+        elif blk.kind == "i2s_hdr":
+            slot = LayoutSlot(
+                slot_id=f"i2s_{idx}",
+                title="I2S 音频功放接口",
+                row=1,
+                min_x=0,
+                min_y=row1_y0,
+                max_x=0,
+                max_y=row1_y1,
+                min_width=220,
+                weight=1.15,
+                kind="i2s_hdr",
+                block_indices=[idx],
+                designators=list(blk.designators),
+            )
+        elif blk.kind == "spi_hdr":
+            slot = LayoutSlot(
+                slot_id=f"spi_{idx}",
+                title="SPI / SD 卡接口",
+                row=1,
+                min_x=0,
+                min_y=row1_y0,
+                max_x=0,
+                max_y=row1_y1,
+                min_width=230,
+                weight=1.2,
+                kind="spi_hdr",
+                block_indices=[idx],
+                designators=list(blk.designators),
+            )
+        elif blk.kind == "adc_divider":
+            slot = LayoutSlot(
+                slot_id=f"adc_{idx}",
+                title="电池接口与 ADC 采样",
+                row=1,
+                min_x=0,
+                min_y=row1_y0,
+                max_x=0,
+                max_y=row1_y1,
+                min_width=310,
+                weight=1.55,
+                kind="adc_divider",
+                block_indices=[idx],
+                designators=list(blk.designators),
+            )
+        else:
+            continue
+        bot_candidates.append((order_rank.get(blk.kind, 60), idx, slot))
+
+    bot_candidates.sort(key=lambda t: (t[0], t[1]))
+    bot_all = [t[2] for t in bot_candidates]
+
+    # Split overflow to Row 3 Left (X: 45..440, strictly clear of A4 title block X >= 460) if Row 2 exceeds width
+    row1_items: list[LayoutSlot] = []
+    row2_items: list[LayoutSlot] = []
+    used_w = 0
+    for it in bot_all:
+        add_w = it.min_width + (gutter if row1_items else 0)
+        if used_w + add_w <= (canvas_x1 - canvas_x0) and len(row1_items) < 5:
+            row1_items.append(it)
+            used_w += add_w
+        else:
+            row2_items.append(it)
+
+    packed_top = _pack_row(top_items, x0=canvas_x0, x1=canvas_x1, y0=row0_y0, y1=row0_y1, row_idx=0, gutter=gutter)
+    packed_bot = _pack_row(row1_items, x0=canvas_x0, x1=canvas_x1, y0=row1_y0, y1=row1_y1, row_idx=1, gutter=gutter)
+    packed_bot = _snap_bottom_to_top_grid(packed_top, packed_bot, gutter=gutter)
+    packed_overflow = _pack_row(row2_items, x0=canvas_x0, x1=440, y0=row2_y0, y1=row2_y1, row_idx=2, gutter=gutter)
+
+    return packed_top + packed_bot + packed_overflow
+
+
 def generate_synth_lceda_script(
     *,
     project_name: str,
@@ -632,6 +1031,7 @@ def generate_synth_lceda_script(
     """Generate a runnable 10-grid-aligned JLCEDA Pro v4.1.148 Source API schematic builder."""
     drafting = get_drafting_params(overrides=drafting_params)
     drafting_json = json.dumps(drafting, ensure_ascii=False, indent=2)
+    slots = plan_layout_slots(blocks, mcu=mcu)
     spec = {
         "projectLabel": re.sub(r"[^A-Za-z0-9_]", "_", project_name)[:20] or "SynthBoard",
         "slugPrefix": re.sub(r"[^a-z0-9-]", "-", project_name.lower())[:20].strip("-") or "pinsync-synth",
@@ -640,11 +1040,12 @@ def generate_synth_lceda_script(
         "lcsc": LCSC_PARTS,
         "pinMap": {gpio: net for net, _role, gpio in signals},
         "blocks": [b.to_dict() for b in blocks],
+        "slots": [s.to_dict() for s in slots],
     }
     spec_json = json.dumps(spec, ensure_ascii=False, indent=2)
 
     return f"""// Auto-generated by PinSync-EDA Code-to-Schematic Synthesizer (`pinsync synth-sch`)
-// Strictly 10-grid aligned for JLCEDA Pro v4.1.118+ Source APIs (0-DRC guaranteed).
+// Dynamic Row-Grid Textbook A4 Layout Engine for JLCEDA Pro v4.1.118+ Source APIs (0-DRC guaranteed).
 
 const DRAFTING = {drafting_json};
 const SPEC = {spec_json};
@@ -657,9 +1058,12 @@ function snap5(v) {{
   return Math.round(Number(v) / (DRAFTING.fineGridStep || 5)) * (DRAFTING.fineGridStep || 5);
 }}
 
+function snap5Odd(v) {{
+  // Even-pin headers & BME280 have ±5/±15 pin Y offsets -> place center Y ending in 5 so all pins hit 10-grid
+  return Math.floor(Number(v) / 10) * 10 + 5;
+}}
+
 // Anti-overlap drafting rule (dynamically injected from rules/drafting_standards.yaml):
-// JLCEDA NetLabels (rotation=0) are left-anchored and grow rightward.
-// Compute conservative rendered width so left-side labels NEVER touch pin numbers or symbol bodies.
 function estimateLabelWidth(net) {{
   const len = String(net || '').length;
   return Math.max(
@@ -686,6 +1090,7 @@ function normalizePinGpio(pinName) {{
 
 let projectUuid = '';
 let friendlyName = '';
+let shouldClearPageInPlace = false;
 if (SPEC.createNewProject) {{
   const suffix = String(Date.now()).slice(-6);
   friendlyName = `PinSync_Synth_${{SPEC.projectLabel}}_${{suffix}}`;
@@ -695,7 +1100,7 @@ if (SPEC.createNewProject) {{
     slug,
     undefined,
     undefined,
-    'Auto-synthesized from embedded firmware by PinSync-EDA (0-DRC, 10-grid aligned)',
+    'Auto-synthesized from embedded firmware by PinSync-EDA (0-DRC, Dynamic Row-Grid Layout)',
   );
   if (!projectUuid) throw new Error('createProject returned undefined');
   await eda.dmt_Project.openProject(projectUuid);
@@ -705,17 +1110,9 @@ if (SPEC.createNewProject) {{
   if (!info) throw new Error('No active project open in JLCEDA Pro');
   projectUuid = info.uuid;
   friendlyName = info.friendlyName || info.name || projectUuid;
-  // Cleanly reset existing board/schematic only when redrawing a PinSync_Synth_ project
+  // Clear primitives in-place on PinSync_Synth_ projects (never deleteBoard/deleteSchematic which leaves ghost docs in JLCEDA!)
   if (String(friendlyName).startsWith('PinSync_Synth_')) {{
-    const oldBoards = await eda.dmt_Board.getAllBoardsInfo();
-    for (const b of oldBoards || []) {{
-      if (b && b.name) await eda.dmt_Board.deleteBoard(b.name);
-    }}
-    const oldSchs = await eda.dmt_Schematic.getAllSchematicsInfo();
-    for (const s of oldSchs || []) {{
-      if (s && s.uuid) await eda.dmt_Schematic.deleteSchematic(s.uuid);
-    }}
-    await eda.dmt_Project.waitForReady(projectUuid, 60000);
+    shouldClearPageInPlace = true;
   }}
 }}
 
@@ -747,6 +1144,37 @@ const identity = {{
   pageName: page.name,
 }};
 
+if (shouldClearPageInPlace) {{
+  const oldRects = (await eda.sch_PrimitiveRectangle.getAll()) || [];
+  if (oldRects.length) await eda.sch_PrimitiveRectangle.delete(oldRects.map(r => r.getState_PrimitiveId()));
+  const oldTexts = (await eda.sch_PrimitiveText.getAll()) || [];
+  if (oldTexts.length) await eda.sch_PrimitiveText.delete(oldTexts.map(t => t.getState_PrimitiveId()));
+  const oldWires = (await eda.sch_PrimitiveWire.getAll()) || [];
+  for (const w of oldWires) {{
+    await eda.sch_SourcePrimitiveWire.remove({{ ...identity, primitiveId: w.getState_PrimitiveId() }});
+  }}
+  const oldFlags = (await eda.sch_PrimitiveComponent.getAll('netflag')) || [];
+  const oldParts = (await eda.sch_PrimitiveComponent.getAll('part')) || [];
+  const partIds = new Set(oldParts.map(p => p.getState_PrimitiveId()));
+  const flagIds = new Set(oldFlags.map(f => f.getState_PrimitiveId()));
+  const oldAttrs = (await eda.sch_PrimitiveAttribute.getAll()) || [];
+  for (const a of oldAttrs) {{
+    const pid = typeof a.getState_ParentPrimitiveId === 'function' ? a.getState_ParentPrimitiveId() : null;
+    const k = String(a.getState_Key() || '').toLowerCase();
+    const v = String(a.getState_Value() || '');
+    if ((!pid || (!partIds.has(pid) && !flagIds.has(pid))) && k === 'name' && v && !v.startsWith('={{')) {{
+      await eda.sch_SourcePrimitiveAttribute.removeNetLabel({{ ...identity, primitiveId: a.getState_PrimitiveId() }});
+    }}
+  }}
+  for (const f of oldFlags) {{
+    await eda.sch_SourcePrimitiveComponent.removeNetFlag({{ ...identity, primitiveId: f.getState_PrimitiveId() }});
+  }}
+  for (const p of oldParts) {{
+    await eda.sch_SourcePrimitiveComponent.remove({{ ...identity, primitiveId: p.getState_PrimitiveId() }});
+  }}
+  await eda.sch_Document.waitForAllDocsConsistent({{ timeoutMs: 15000 }});
+}}
+
 const devCache = {{}};
 async function getDev(lcscId) {{
   if (!devCache[lcscId]) {{
@@ -773,7 +1201,11 @@ async function addPart(lcscId, designator, x, y, rotation = 0) {{
   if (!res.ok) throw new Error(`addPart ${{designator}} failed: ${{res.error.code}} ${{res.error.message}}`);
   const g = await eda.sch_SourcePin.getGeometry({{ ...identity, primitiveId: res.value.primitiveId }});
   if (!g.ok) throw new Error(`getGeometry ${{designator}} failed: ${{g.error.message}}`);
-  return {{ primitiveId: res.value.primitiveId, pins: g.value }};
+  const byNum = {{}};
+  for (const p of g.value) {{
+    byNum[String(p.pinNumber)] = {{ ...p, x: snap5(p.x), y: snap5(p.y) }};
+  }}
+  return {{ primitiveId: res.value.primitiveId, pins: g.value, byNum }};
 }}
 
 // Single-source net naming: omit `net` on Wire.add whenever a Power/Ground flag
@@ -784,7 +1216,23 @@ async function addWire(pts) {{
   if (!res.ok) throw new Error(`addWire failed: ${{res.error.message}}`);
 }}
 
+// Multi-branch T-junction wires MUST be drawn via `eda.sch_PrimitiveWire.create(flatPts)`
+// after `waitForAllDocsConsistent()` so JLCEDA merges touching branches into ONE connected WIRE group (0 DRC).
+const pendingJunctionWires = [];
+const pendingPostJunctionLabels = [];
 const desiredNetLabelAligns = [];
+
+function queueJunctionWire(pts) {{
+  const flat = [];
+  for (const [x, y] of pts) {{
+    flat.push(snap5(x), snap5(y));
+  }}
+  pendingJunctionWires.push(flat);
+}}
+
+function queuePostJunctionLabel(net, x, y, alignMode = null) {{
+  pendingPostJunctionLabels.push({{ net, x: snap5(x), y: snap5(y), alignMode }});
+}}
 
 async function addLabel(net, x, y, alignMode = null) {{
   const sx = snap5(x), sy = snap5(y);
@@ -815,207 +1263,376 @@ async function addFlag(type, net, x, y, rotation = 0) {{
   if (!res.ok) throw new Error(`addFlag(${{net}}) failed: ${{res.error.message}}`);
 }}
 
-async function stubPin(pin, net) {{
-  const sx = snap5(pin.x), sy = snap5(pin.y);
-  const leftAlign = DRAFTING.outwardNetLabelAlignment ? Number(DRAFTING.leftNetLabelAlignMode || 8) : null;
-  const rightAlign = DRAFTING.outwardNetLabelAlignment ? Number(DRAFTING.rightNetLabelAlignMode || 2) : null;
-  if (pin.side === 'left') {{
-    const len = DRAFTING.outwardNetLabelAlignment ? Number(DRAFTING.leftStubLength || 30) : estimateLabelWidth(net);
-    const ex = sx - len;
-    await addWire([[sx, sy], [ex, sy]]);
-    await addLabel(net, ex, sy, leftAlign);
-  }} else if (pin.side === 'right') {{
-    const ex = sx + DRAFTING.rightStubLength;
-    await addWire([[sx, sy], [ex, sy]]);
-    await addLabel(net, ex, sy, rightAlign);
-  }} else if (pin.side === 'top') {{
-    // L-bend horizontal stub so label stays upright and clear of IC body
-    await addWire([[sx, sy], [sx, sy + 30], [sx + 30, sy + 30]]);
-    await addLabel(net, sx + 30, sy + 30, rightAlign);
-  }} else {{
-    await addWire([[sx, sy], [sx, sy - 20], [sx + 20, sy - 20]]);
-    await addLabel(net, sx + 20, sy - 20, rightAlign);
-  }}
-}}
-
-async function wireHeaderPins(part, netList) {{
-  const sorted = [...part.pins].sort((a, b) => Number(a.pinNumber) - Number(b.pinNumber));
-  for (let i = 0; i < sorted.length; i++) {{
-    const net = netList[i];
-    if (net) {{
-      await stubPin(sorted[i], net);
-    }} else {{
-      await eda.sch_SourcePin.setNoConnect({{
-        ...identity,
-        primitiveId: part.primitiveId,
-        pinId: sorted[i].pinId,
-        noConnect: true,
-      }});
-    }}
-  }}
-}}
-
-// 1. Place U1: ESP32-WROOM-32E-N4 at Center Zone (540, 500)
-const u1 = await addPart(SPEC.lcsc.ESP32_WROOM_32E, 'U1', 540, 500, 0);
-const fixedU1 = {{ '1': 'GND', '2': '3V3', '3': 'ESP_EN', '15': 'GND', '38': 'GND', '39': 'GND' }};
-for (const pin of u1.pins) {{
-  const fixedNet = fixedU1[String(pin.pinNumber)];
-  const gpio = normalizePinGpio(pin.pinName);
-  const sigNet = gpio ? SPEC.pinMap[gpio] : '';
-  const net = fixedNet || sigNet;
-  if (net) {{
-    await stubPin(pin, net);
-  }} else {{
-    await eda.sch_SourcePin.setNoConnect({{
-      ...identity,
-      primitiveId: u1.primitiveId,
-      pinId: pin.pinId,
-      noConnect: true,
-    }});
-  }}
-}}
-
-// 2. MCU Power Decoupling & EN Reset RC (Zone 1: Top-Left, single-source flag naming)
-async function wireVertCap(part, topNet, botNet, topLen = 30, botLen = 30) {{
-  const top = part.pins.reduce((a, b) => (a.y >= b.y ? a : b));
-  const bot = part.pins.reduce((a, b) => (a.y < b.y ? a : b));
-  await addWire([[top.x, top.y], [top.x, top.y + topLen]]);
-  await addFlag('Power', topNet, top.x, top.y + topLen, 0);
-  await addWire([[bot.x, bot.y], [bot.x, bot.y - botLen]]);
-  await addFlag('Ground', botNet, bot.x, bot.y - botLen, 0);
-}}
-
+const leftAlignMode = DRAFTING.outwardNetLabelAlignment ? Number(DRAFTING.leftNetLabelAlignMode || 8) : null;
 const rightAlignMode = DRAFTING.outwardNetLabelAlignment ? Number(DRAFTING.rightNetLabelAlignMode || 2) : null;
 
-const c1 = await addPart(SPEC.lcsc.CAP_10UF_0805, 'C1', 100, 680, 90);
-await wireVertCap(c1, '3V3', 'GND', 30, 30);
-const c2 = await addPart(SPEC.lcsc.CAP_100NF_0805, 'C2', 160, 680, 90);
-await wireVertCap(c2, '3V3', 'GND', 30, 30);
-
-const rEn = await addPart(SPEC.lcsc.RES_100K_0805, 'R1', 230, 700, 90);
-const cEn = await addPart(SPEC.lcsc.CAP_100NF_0805, 'C3', 300, 620, 90);
-{{
-  const rTop = rEn.pins.reduce((a, b) => (a.y >= b.y ? a : b));
-  const rBot = rEn.pins.reduce((a, b) => (a.y < b.y ? a : b));
-  const cTop = cEn.pins.reduce((a, b) => (a.y >= b.y ? a : b));
-  const cBot = cEn.pins.reduce((a, b) => (a.y < b.y ? a : b));
-  const midY = snap10((rBot.y + cTop.y) / 2);
-  await addWire([[rTop.x, rTop.y], [rTop.x, rTop.y + 20]]);
-  await addFlag('Power', '3V3', rTop.x, rTop.y + 20, 0);
-  // Classic horizontal-bridge RC topology: single continuous wire, zero T-junctions, crisp upright NetLabel
-  await addWire([[rBot.x, rBot.y], [rBot.x, midY], [cTop.x, midY], [cTop.x, cTop.y]]);
-  await addLabel('ESP_EN', rBot.x + 10, midY);
-  await addWire([[cBot.x, cBot.y], [cBot.x, cBot.y - 30]]);
-  await addFlag('Ground', 'GND', cBot.x, cBot.y - 30, 0);
+async function stubPin(pin, net, lenOverride = null) {{
+  const sx = snap5(pin.x), sy = snap5(pin.y);
+  if (pin.side === 'left') {{
+    const len = lenOverride || (DRAFTING.outwardNetLabelAlignment ? Number(DRAFTING.leftStubLength || 30) : estimateLabelWidth(net));
+    const ex = sx - len;
+    await addWire([[sx, sy], [ex, sy]]);
+    await addLabel(net, ex, sy, leftAlignMode);
+  }} else if (pin.side === 'right') {{
+    const len = lenOverride || Number(DRAFTING.rightStubLength || 30);
+    const ex = sx + len;
+    await addWire([[sx, sy], [ex, sy]]);
+    await addLabel(net, ex, sy, rightAlignMode);
+  }} else if (pin.side === 'top') {{
+    await addWire([[sx, sy], [sx, sy + 20], [sx + 20, sy + 20]]);
+    await addLabel(net, sx + 20, sy + 20, rightAlignMode);
+  }} else {{
+    await addWire([[sx, sy], [sx, sy - 20], [sx + 20, sy - 20]]);
+    await addLabel(net, sx + 20, sy - 20, rightAlignMode);
+  }}
 }}
 
-// 3. Modular Peripheral Blocks (Textbook 5-Zone Non-Overlapping 10-Grid A4 Layout avoiding title block Y <= 190)
-let leftHdrY = 385;
-let leftLedX = 260;
-let rightTopX = 1020;
-let rightBotX = 810;
+// Render every dynamically packed Row-Grid slot in textbook style!
+const explicitModuleGroups = [];
 
-const zoneI2cDes = [];
-const zoneLeftDes = [];
-const zoneRightBotDes = [];
-let i2cTitle = 'I2C 外设与上拉电路';
+for (const slot of SPEC.slots) {{
+  const cx = (slot.min_x + slot.max_x) / 2;
+  const cy = (slot.min_y + slot.max_y) / 2;
 
-for (const blk of SPEC.blocks) {{
-  if (blk.kind === 'mcu_min_sys') continue;
+  if (slot.kind === 'power_reset') {{
+    // Textbook Power Decoupling Bus (C1 // C2 with 1 shared 3V3 T-bar + 1 shared GND) + Vertical EN Reset RC (R1 over C3 + horizontal T-tap!)
+    const c1X = snap10(cx - 75);
+    const c2X = c1X + 60;
+    const rcX = snap10(cx + 45);
+    const capY = snap10(cy);
 
-  if (blk.kind === 'i2c_pullups') {{
-    zoneI2cDes.push(...blk.designators);
-    const nets = [blk.signals.SDA, blk.signals.SCL];
-    for (let i = 0; i < 2; i++) {{
-      const rx = 770 + i * 70;
-      const ry = 680;
-      const rPart = await addPart(SPEC.lcsc.RES_4K7_0805, blk.designators[i], rx, ry, 90);
-      const top = rPart.pins.reduce((a, b) => (a.y >= b.y ? a : b));
-      const bot = rPart.pins.reduce((a, b) => (a.y < b.y ? a : b));
-      await addWire([[top.x, top.y], [top.x, top.y + 30]]);
-      await addFlag('Power', '3V3', top.x, top.y + 30, 0);
-      // L-bend horizontal stub below pull-up resistor with outward LEFT_MIDDLE alignment
+    const c1 = await addPart(SPEC.lcsc.CAP_10UF_0805, 'C1', c1X, capY, 90);
+    const c2 = await addPart(SPEC.lcsc.CAP_100NF_0805, 'C2', c2X, capY, 90);
+    const c1Top = c1.pins.reduce((a, b) => (a.y >= b.y ? a : b));
+    const c1Bot = c1.pins.reduce((a, b) => (a.y < b.y ? a : b));
+    const c2Top = c2.pins.reduce((a, b) => (a.y >= b.y ? a : b));
+    const c2Bot = c2.pins.reduce((a, b) => (a.y < b.y ? a : b));
+
+    const busTopY = snap5(c1Top.y + 20);
+    const busBotY = snap5(c1Bot.y - 20);
+    const midCapX = snap5((c1X + c2X) / 2);
+    queueJunctionWire([[c1Top.x, c1Top.y], [c1Top.x, busTopY], [c2Top.x, busTopY], [c2Top.x, c2Top.y]]);
+    queueJunctionWire([[midCapX, busTopY], [midCapX, busTopY + 20]]);
+    await addFlag('Power', '3V3', midCapX, busTopY + 20, 0);
+
+    queueJunctionWire([[c1Bot.x, c1Bot.y], [c1Bot.x, busBotY], [c2Bot.x, busBotY], [c2Bot.x, c2Bot.y]]);
+    queueJunctionWire([[midCapX, busBotY], [midCapX, busBotY - 20]]);
+    await addFlag('Ground', 'GND', midCapX, busBotY - 20, 0);
+
+    // Vertical EN Reset RC: R1 directly above C3, horizontal T-tap rightwards -> crisp outward ESP_EN (zero label on wire!)
+    const rEn = await addPart(SPEC.lcsc.RES_100K_0805, 'R1', rcX, capY + 40, 90);
+    const cEn = await addPart(SPEC.lcsc.CAP_100NF_0805, 'C3', rcX, capY - 40, 90);
+    const rTop = rEn.pins.reduce((a, b) => (a.y >= b.y ? a : b));
+    const rBot = rEn.pins.reduce((a, b) => (a.y < b.y ? a : b));
+    const cTop = cEn.pins.reduce((a, b) => (a.y >= b.y ? a : b));
+    const cBot = cEn.pins.reduce((a, b) => (a.y < b.y ? a : b));
+    const midY = snap5((rBot.y + cTop.y) / 2);
+
+    await addWire([[rTop.x, rTop.y], [rTop.x, rTop.y + 20]]);
+    await addFlag('Power', '3V3', rTop.x, rTop.y + 20, 0);
+    queueJunctionWire([[rBot.x, rBot.y], [cTop.x, cTop.y]]);
+    queueJunctionWire([[rcX, midY], [rcX + 25, midY]]);
+    queuePostJunctionLabel('ESP_EN', rcX + 25, midY, rightAlignMode);
+    await addWire([[cBot.x, cBot.y], [cBot.x, cBot.y - 20]]);
+    await addFlag('Ground', 'GND', cBot.x, cBot.y - 20, 0);
+  }} else if (slot.kind === 'mcu_core') {{
+    // Center ESP32-WROOM-32E inside its Row 1 slot with zero-crossing standard Power/GND symbols!
+    const u1X = snap10(cx);
+    const u1Y = snap10(slot.min_y + 140);
+    const u1 = await addPart(SPEC.lcsc.ESP32_WROOM_32E, 'U1', u1X, u1Y, 0);
+
+    const p1 = u1.byNum['1'];
+    const p2 = u1.byNum['2'];
+    const p3 = u1.byNum['3'];
+    const p15 = u1.byNum['15'];
+    const p38 = u1.byNum['38'];
+    const p39 = u1.byNum['39'];
+
+    // Shared Top GND Bus (Pin 1 + Pin 39 + Pin 38 -> ONE standard Ground symbol clear above Pin 37!)
+    const topGndY = snap5(p39.y + 10);
+    const gndDropX = snap5(p38.x + 40);
+    queueJunctionWire([[p1.x, p1.y], [p1.x - 20, p1.y], [p1.x - 20, topGndY], [gndDropX, topGndY], [gndDropX, topGndY - 10]]);
+    queueJunctionWire([[p39.x, p39.y], [p39.x, topGndY]]);
+    queueJunctionWire([[p38.x, p38.y], [p38.x + 20, p38.y], [p38.x + 20, topGndY]]);
+    await addFlag('Ground', 'GND', gndDropX, topGndY - 10, 0);
+
+    // Pin 2 (3V3): route left 40u (clear of Pin 1's vertical riser at -20u) -> UP to standard 3V3 Power T-bar!
+    await addWire([[p2.x, p2.y], [p2.x - 40, p2.y], [p2.x - 40, topGndY]]);
+    await addFlag('Power', '3V3', p2.x - 40, topGndY, 0);
+
+    // Pin 3 (EN): clean outward ESP_EN stub
+    await stubPin(p3, 'ESP_EN');
+
+    // Pin 15 (GND): direct Ground symbol if GPIO13 (Pin 16) is unused; otherwise clean outward GND stub
+    if (!SPEC.pinMap['GPIO13']) {{
+      await addWire([[p15.x, p15.y], [p15.x - 20, p15.y], [p15.x - 20, p15.y - 15]]);
+      await addFlag('Ground', 'GND', p15.x - 20, p15.y - 15, 0);
+    }} else {{
+      await stubPin(p15, 'GND');
+    }}
+
+    const handledFixed = new Set(['1', '2', '3', '15', '38', '39']);
+    for (const pin of u1.pins) {{
+      if (handledFixed.has(String(pin.pinNumber))) continue;
+      const gpio = normalizePinGpio(pin.pinName);
+      const sigNet = gpio ? SPEC.pinMap[gpio] : '';
+      if (sigNet) {{
+        await stubPin(pin, sigNet);
+      }} else {{
+        await eda.sch_SourcePin.setNoConnect({{
+          ...identity,
+          primitiveId: u1.primitiveId,
+          pinId: pin.pinId,
+          noConnect: true,
+        }});
+      }}
+    }}
+  }} else if (slot.kind === 'i2c_bme280_bus') {{
+    // Direct-wired BME280 + 4.7kOhm I2C pull-ups (zero crossings, shared 3V3 bus, real T-junctions!)
+    const pullBlk = SPEC.blocks[slot.block_indices[0]];
+    const bmeBlk = SPEC.blocks[slot.block_indices[1]];
+    const extraW = Math.max(0, (slot.max_x - slot.min_x) - 395);
+    const u2X = snap10(slot.min_x + 105 + extraW / 2);
+    const u2Y = snap5Odd(slot.min_y + 115);
+    const u2 = await addPart(SPEC.lcsc.BME280, bmeBlk.designators[0], u2X, u2Y, 0);
+
+    // Left pins: 8=VDD(3V3 UP), 7=GND(stub), 6=VDDIO(3V3 stub), 5=SDO(GND DOWN)
+    const p8 = u2.byNum['8'];
+    await addWire([[p8.x, p8.y], [p8.x - 20, p8.y], [p8.x - 20, p8.y + 30]]);
+    await addFlag('Power', '3V3', p8.x - 20, p8.y + 30, 0);
+    await stubPin(u2.byNum['7'], 'GND', 20);
+    await stubPin(u2.byNum['6'], '3V3', 20);
+    const p5 = u2.byNum['5'];
+    await addWire([[p5.x, p5.y], [p5.x - 20, p5.y], [p5.x - 20, p5.y - 30]]);
+    await addFlag('Ground', 'GND', p5.x - 20, p5.y - 30, 0);
+
+    // Right pins: 1=GND(UP-RIGHT to GND), 2=CSB(3V3 UP), 3=SDI(direct->R_sda), 4=SCK(direct->R_scl)
+    const p1 = u2.byNum['1'];
+    await addWire([[p1.x, p1.y], [p1.x + 20, p1.y], [p1.x + 20, p1.y + 40], [p1.x + 35, p1.y + 40], [p1.x + 35, p1.y + 30]]);
+    await addFlag('Ground', 'GND', p1.x + 35, p1.y + 30, 0);
+
+    const p2 = u2.byNum['2'];
+    await addWire([[p2.x, p2.y], [p2.x + 60, p2.y], [p2.x + 60, p2.y + 50]]);
+    await addFlag('Power', '3V3', p2.x + 60, p2.y + 50, 0);
+
+    const p3 = u2.byNum['3']; // SDA
+    const p4 = u2.byNum['4']; // SCL
+    const rSdaX = snap5(p3.x + 80);
+    const rSclX = snap5(p3.x + 165);
+    const rY = snap10(p3.y + 95);
+    const rSda = await addPart(SPEC.lcsc.RES_4K7_0805, pullBlk.designators[0], rSdaX, rY, 90);
+    const rScl = await addPart(SPEC.lcsc.RES_4K7_0805, pullBlk.designators[1], rSclX, rY, 90);
+    const sdaTop = rSda.pins.reduce((a, b) => (a.y >= b.y ? a : b));
+    const sdaBot = rSda.pins.reduce((a, b) => (a.y < b.y ? a : b));
+    const sclTop = rScl.pins.reduce((a, b) => (a.y >= b.y ? a : b));
+    const sclBot = rScl.pins.reduce((a, b) => (a.y < b.y ? a : b));
+
+    // Direct zero-crossing pull-up buses with aligned outward SDA/SCL tap labels!
+    const tapY = snap5(p3.y + 35);
+    queueJunctionWire([[p3.x, p3.y], [rSdaX, p3.y], [sdaBot.x, sdaBot.y]]);
+    queueJunctionWire([[rSdaX, tapY], [rSdaX + 15, tapY]]);
+    queuePostJunctionLabel(bmeBlk.signals.SDA, rSdaX + 15, tapY, rightAlignMode);
+
+    queueJunctionWire([[p4.x, p4.y], [rSclX, p4.y], [sclBot.x, sclBot.y]]);
+    queueJunctionWire([[rSclX, tapY], [rSclX + 15, tapY]]);
+    queuePostJunctionLabel(bmeBlk.signals.SCL, rSclX + 15, tapY, rightAlignMode);
+
+    // Shared 3V3 top bus for both 4.7kOhm pull-ups
+    const puBusY = snap5(sdaTop.y + 20);
+    const puMidX = snap5((rSdaX + rSclX) / 2);
+    queueJunctionWire([[sdaTop.x, sdaTop.y], [sdaTop.x, puBusY], [sclTop.x, puBusY], [sclTop.x, sclTop.y]]);
+    queueJunctionWire([[puMidX, puBusY], [puMidX, puBusY + 20]]);
+    await addFlag('Power', '3V3', puMidX, puBusY + 20, 0);
+  }} else if (slot.kind === 'i2c_oled_bus') {{
+    // Direct-wired OLED 4P Header + 4.7kOhm pull-ups (zero crossings, shared 3V3 bus!)
+    const pullBlk = SPEC.blocks[slot.block_indices[0]];
+    const oledBlk = SPEC.blocks[slot.block_indices[1]];
+    const jX = snap10(slot.max_x - 50);
+    const jY = snap5Odd(slot.min_y + 115);
+    const j = await addPart(SPEC.lcsc.HDR_4P, oledBlk.designators[0], jX, jY, 0);
+    // Pins on LEFT: 1=3V3, 2=GND, 3=SCL, 4=SDA
+    const p1 = j.byNum['1'];
+    const p2 = j.byNum['2'];
+    const p3 = j.byNum['3'];
+    const p4 = j.byNum['4'];
+    await addWire([[p1.x, p1.y], [p1.x - 20, p1.y], [p1.x - 20, p1.y + 30]]);
+    await addFlag('Power', '3V3', p1.x - 20, p1.y + 30, 0);
+    await stubPin(p2, 'GND', 20);
+
+    const rSclX = snap5(p3.x - 70);
+    const rSdaX = snap5(p3.x - 160);
+    const rY = snap10(p3.y + 95);
+    const rSda = await addPart(SPEC.lcsc.RES_4K7_0805, pullBlk.designators[0], rSdaX, rY, 90);
+    const rScl = await addPart(SPEC.lcsc.RES_4K7_0805, pullBlk.designators[1], rSclX, rY, 90);
+    const sdaTop = rSda.pins.reduce((a, b) => (a.y >= b.y ? a : b));
+    const sdaBot = rSda.pins.reduce((a, b) => (a.y < b.y ? a : b));
+    const sclTop = rScl.pins.reduce((a, b) => (a.y >= b.y ? a : b));
+    const sclBot = rScl.pins.reduce((a, b) => (a.y < b.y ? a : b));
+
+    const tapY = snap5(p3.y + 35);
+    queueJunctionWire([[p3.x, p3.y], [rSclX, p3.y], [sclBot.x, sclBot.y]]);
+    queueJunctionWire([[rSclX, tapY], [rSclX - 15, tapY]]);
+    queuePostJunctionLabel(oledBlk.signals.SCL, rSclX - 15, tapY, leftAlignMode);
+
+    queueJunctionWire([[p4.x, p4.y], [rSdaX, p4.y], [sdaBot.x, sdaBot.y]]);
+    queueJunctionWire([[rSdaX, tapY], [rSdaX - 15, tapY]]);
+    queuePostJunctionLabel(oledBlk.signals.SDA, rSdaX - 15, tapY, leftAlignMode);
+
+    const puBusY = snap5(sdaTop.y + 20);
+    const puMidX = snap5((rSdaX + rSclX) / 2);
+    queueJunctionWire([[sdaTop.x, sdaTop.y], [sdaTop.x, puBusY], [sclTop.x, puBusY], [sclTop.x, sclTop.y]]);
+    queueJunctionWire([[puMidX, puBusY], [puMidX, puBusY + 20]]);
+    await addFlag('Power', '3V3', puMidX, puBusY + 20, 0);
+  }} else if (slot.kind === 'i2c_pullups_only') {{
+    const pullBlk = SPEC.blocks[slot.block_indices[0]];
+    const rSdaX = snap10(cx - 40);
+    const rSclX = snap10(cx + 40);
+    const rY = snap10(cy + 10);
+    const rSda = await addPart(SPEC.lcsc.RES_4K7_0805, pullBlk.designators[0], rSdaX, rY, 90);
+    const rScl = await addPart(SPEC.lcsc.RES_4K7_0805, pullBlk.designators[1], rSclX, rY, 90);
+    for (const [part, net] of [[rSda, pullBlk.signals.SDA], [rScl, pullBlk.signals.SCL]]) {{
+      const top = part.pins.reduce((a, b) => (a.y >= b.y ? a : b));
+      const bot = part.pins.reduce((a, b) => (a.y < b.y ? a : b));
+      await addWire([[top.x, top.y], [top.x, top.y + 25]]);
+      await addFlag('Power', '3V3', top.x, top.y + 25, 0);
       await addWire([[bot.x, bot.y], [bot.x, bot.y - 20], [bot.x + 20, bot.y - 20]]);
-      await addLabel(nets[i], bot.x + 20, bot.y - 20, rightAlignMode);
+      await addLabel(net, bot.x + 20, bot.y - 20, rightAlignMode);
     }}
-  }} else if (blk.kind === 'spi_hdr') {{
-    zoneRightBotDes.push(...blk.designators);
-    const j = await addPart(SPEC.lcsc.HDR_6P, blk.designators[0], rightBotX + 200, 345, 0);
-    await wireHeaderPins(j, ['3V3', 'GND', blk.signals.CS || '3V3', blk.signals.SCK, blk.signals.MOSI, blk.signals.MISO]);
-  }} else if (blk.kind === 'i2c_oled_hdr') {{
-    zoneI2cDes.push(...blk.designators);
-    i2cTitle = 'OLED 显示与 I2C 上拉';
-    const j = await addPart(SPEC.lcsc.HDR_4P, blk.designators[0], rightTopX, 645, 0);
-    await wireHeaderPins(j, ['3V3', 'GND', blk.signals.SCL, blk.signals.SDA]);
-  }} else if (blk.kind === 'i2c_bme280') {{
-    zoneI2cDes.push(...blk.designators);
-    i2cTitle = 'BME280 温湿度与 I2C 上拉';
-    const u = await addPart(SPEC.lcsc.BME280, blk.designators[0], rightTopX, 645, 0);
-    const bmeMap = {{ '1': 'GND', '2': '3V3', '3': blk.signals.SDA, '4': blk.signals.SCL, '5': 'GND', '6': '3V3', '7': 'GND', '8': '3V3' }};
-    for (const p of u.pins) {{
-      await stubPin(p, bmeMap[String(p.pinNumber)]);
-    }}
-  }} else if (blk.kind === 'i2s_hdr') {{
-    zoneLeftDes.push(...blk.designators);
-    const j = await addPart(SPEC.lcsc.HDR_6P, blk.designators[0], 160, leftHdrY, 0);
-    leftHdrY -= 110;
-    await wireHeaderPins(j, ['3V3', 'GND', blk.signals.BCLK, blk.signals.LRC, blk.signals.DATA || 'GND', 'GND']);
-  }} else if (blk.kind === 'encoder_hdr') {{
-    zoneLeftDes.push(...blk.designators);
-    const j = await addPart(SPEC.lcsc.HDR_4P, blk.designators[0], 160, leftHdrY, 0);
-    leftHdrY -= 110;
-    await wireHeaderPins(j, ['GND', blk.signals.A, blk.signals.B, blk.signals.SW || 'GND']);
-  }} else if (blk.kind === 'led') {{
-    zoneLeftDes.push(...blk.designators);
-    const rx = leftLedX;
-    leftLedX += 80;
-    const rPart = await addPart(SPEC.lcsc.RES_1K_0805, blk.designators[0], rx, 390, 90);
-    const ledPart = await addPart(SPEC.lcsc.LED_RED_0805, blk.designators[1], rx, 300, 90);
+  }} else if (slot.kind === 'i2c_oled_only') {{
+    const blk = SPEC.blocks[slot.block_indices[0]];
+    const jX = snap10(cx + 35);
+    const jY = snap5Odd(cy);
+    const j = await addPart(SPEC.lcsc.HDR_4P, blk.designators[0], jX, jY, 0);
+    const p1 = j.byNum['1'];
+    await addWire([[p1.x, p1.y], [p1.x - 20, p1.y], [p1.x - 20, p1.y + 25]]);
+    await addFlag('Power', '3V3', p1.x - 20, p1.y + 25, 0);
+    await stubPin(j.byNum['2'], 'GND');
+    await stubPin(j.byNum['3'], blk.signals.SCL);
+    await stubPin(j.byNum['4'], blk.signals.SDA);
+  }} else if (slot.kind === 'encoder_hdr') {{
+    // EC11 4P Header centered in slot: Pin 1 GND -> real Ground symbol clear above ENC_A; Pins 2..4 crisp outward stubs
+    const blk = SPEC.blocks[slot.block_indices[0]];
+    const jX = snap10(cx + 35);
+    const jY = snap5Odd(cy);
+    const j = await addPart(SPEC.lcsc.HDR_4P, blk.designators[0], jX, jY, 0);
+    const p1 = j.byNum['1'];
+    await addWire([[p1.x, p1.y], [p1.x - 20, p1.y], [p1.x - 20, p1.y + 30], [p1.x - 35, p1.y + 30], [p1.x - 35, p1.y + 25]]);
+    await addFlag('Ground', 'GND', p1.x - 35, p1.y + 25, 0);
+    await stubPin(j.byNum['2'], blk.signals.A);
+    await stubPin(j.byNum['3'], blk.signals.B);
+    await stubPin(j.byNum['4'], blk.signals.SW || 'GND');
+  }} else if (slot.kind === 'led') {{
+    // Vertical Status LED chain centered in slot: L-tap outward CTRL -> R -> LED -> real Ground symbol!
+    const blk = SPEC.blocks[slot.block_indices[0]];
+    const lx = snap10(slot.min_x + 55);
+    const rPart = await addPart(SPEC.lcsc.RES_1K_0805, blk.designators[0], lx, snap10(cy + 40), 90);
+    const ledPart = await addPart(SPEC.lcsc.LED_RED_0805, blk.designators[1], lx, snap10(cy - 30), 90);
     const rTop = rPart.pins.reduce((a, b) => (a.y >= b.y ? a : b));
     const rBot = rPart.pins.reduce((a, b) => (a.y < b.y ? a : b));
     const ledPos = ledPart.pins.find(p => p.pinName === '+' || p.pinNumber === '2') || ledPart.pins[0];
     const ledNeg = ledPart.pins.find(p => p.pinName === '-' || p.pinNumber === '1') || ledPart.pins[1];
-    // L-bend horizontal stub on top of resistor with outward alignment, well clear of Zone 1 C3
-    await addWire([[rTop.x, rTop.y], [rTop.x, rTop.y + 20], [rTop.x + 20, rTop.y + 20]]);
-    await addLabel(blk.signals.CTRL, rTop.x + 20, rTop.y + 20, rightAlignMode);
+    await addWire([[rTop.x, rTop.y], [rTop.x, rTop.y + 15], [rTop.x + 20, rTop.y + 15]]);
+    await addLabel(blk.signals.CTRL, rTop.x + 20, rTop.y + 15, rightAlignMode);
     await addWire([[rBot.x, rBot.y], [ledPos.x, ledPos.y]]);
-    await addWire([[ledNeg.x, ledNeg.y], [ledNeg.x, ledNeg.y - 30]]);
-    await addFlag('Ground', 'GND', ledNeg.x, ledNeg.y - 30, 0);
-  }} else if (blk.kind === 'adc_divider') {{
-    zoneRightBotDes.push(...blk.designators);
+    await addWire([[ledNeg.x, ledNeg.y], [ledNeg.x, ledNeg.y - 25]]);
+    await addFlag('Ground', 'GND', ledNeg.x, ledNeg.y - 25, 0);
+  }} else if (slot.kind === 'gpio_hdr') {{
+    // 2P Header (Buzzer / Relay / GPIO): Pin 1 outward signal stub, Pin 2 down to real Ground symbol clear of Name text!
+    const blk = SPEC.blocks[slot.block_indices[0]];
+    const hX = snap10(slot.min_x + 40);
+    const hY = snap10(cy + 15);
+    const h = await addPart(SPEC.lcsc.HDR_2P, blk.designators[0], hX, hY, 0);
+    const p1 = h.byNum['1'];
+    const p2 = h.byNum['2'];
+    await stubPin(p1, blk.signals.SIG, 20);
+    await addWire([[p2.x, p2.y], [p2.x + 20, p2.y], [p2.x + 20, p2.y - 20]]);
+    await addFlag('Ground', 'GND', p2.x + 20, p2.y - 20, 0);
+  }} else if (slot.kind === 'adc_divider') {{
+    // Battery Header (real VBAT T-bar UP + real GND DOWN, generous left margin) + Vertical Voltage Divider (R_top over R_bot + horizontal T-tap!)
+    const blk = SPEC.blocks[slot.block_indices[0]];
     const [rTopDes, rBotDes, jDes] = blk.designators;
-    const rTop = await addPart(SPEC.lcsc.RES_100K_0805, rTopDes, rightBotX, 390, 90);
-    const rBot = await addPart(SPEC.lcsc.RES_100K_0805, rBotDes, rightBotX + 80, 310, 90);
-    const jBat = await addPart(SPEC.lcsc.HDR_2P, jDes, rightBotX + 200, 340, 0);
+    const extraW = Math.max(0, (slot.max_x - slot.min_x) - 320);
+    const hX = snap10(slot.min_x + 75 + extraW * 0.25);
+    const hY = snap10(cy + 10);
+    const jBat = await addPart(SPEC.lcsc.HDR_2P, jDes, hX, hY, 0);
+    const hp1 = jBat.byNum['1'];
+    const hp2 = jBat.byNum['2'];
+    await addWire([[hp1.x, hp1.y], [hp1.x + 30, hp1.y], [hp1.x + 30, hp1.y + 35]]);
+    await addFlag('Power', 'VBAT', hp1.x + 30, hp1.y + 35, 0);
+    await addWire([[hp2.x, hp2.y], [hp2.x + 30, hp2.y], [hp2.x + 30, hp2.y - 20]]);
+    await addFlag('Ground', 'GND', hp2.x + 30, hp2.y - 20, 0);
+
+    const rx = snap10(hX + 150 + extraW * 0.2);
+    const rTop = await addPart(SPEC.lcsc.RES_100K_0805, rTopDes, rx, snap10(cy + 40), 90);
+    const rBot = await addPart(SPEC.lcsc.RES_100K_0805, rBotDes, rx, snap10(cy - 40), 90);
     const rt = rTop.pins.reduce((a, b) => (a.y >= b.y ? a : b));
     const rb = rTop.pins.reduce((a, b) => (a.y < b.y ? a : b));
     const bt = rBot.pins.reduce((a, b) => (a.y >= b.y ? a : b));
     const bb = rBot.pins.reduce((a, b) => (a.y < b.y ? a : b));
-    const midY = snap10((rb.y + bt.y) / 2);
-    await addWire([[rt.x, rt.y], [rt.x, rt.y + 30]]);
-    await addFlag('Power', 'VBAT', rt.x, rt.y + 30, 0);
-    await addWire([[rb.x, rb.y], [rb.x, midY], [bt.x, midY], [bt.x, bt.y]]);
-    await addLabel(blk.signals.ADC, rb.x + 10, midY);
-    await addWire([[bb.x, bb.y], [bb.x, bb.y - 40]]);
-    await addFlag('Ground', 'GND', bb.x, bb.y - 40, 0);
-    await wireHeaderPins(jBat, ['VBAT', 'GND']);
-  }} else if (blk.kind === 'gpio_hdr') {{
-    zoneLeftDes.push(...blk.designators);
-    const j = await addPart(SPEC.lcsc.HDR_2P, blk.designators[0], 110, snap10(leftHdrY), 0);
-    leftHdrY -= 110;
-    await wireHeaderPins(j, [blk.signals.SIG, 'GND']);
+    const midY = snap5((rb.y + bt.y) / 2);
+
+    await addWire([[rt.x, rt.y], [rt.x, rt.y + 15]]);
+    await addFlag('Power', 'VBAT', rt.x, rt.y + 15, 0);
+    queueJunctionWire([[rb.x, rb.y], [bt.x, bt.y]]);
+    queueJunctionWire([[rx, midY], [rx + 25, midY]]);
+    queuePostJunctionLabel(blk.signals.ADC, rx + 25, midY, rightAlignMode);
+    await addWire([[bb.x, bb.y], [bb.x, bb.y - 20]]);
+    await addFlag('Ground', 'GND', bb.x, bb.y - 20, 0);
+  }} else if (slot.kind === 'spi_hdr') {{
+    const blk = SPEC.blocks[slot.block_indices[0]];
+    const jX = snap10(cx + 40);
+    const jY = snap5Odd(cy);
+    const j = await addPart(SPEC.lcsc.HDR_6P, blk.designators[0], jX, jY, 0);
+    const p1 = j.byNum['1'];
+    await addWire([[p1.x, p1.y], [p1.x - 20, p1.y], [p1.x - 20, p1.y + 25]]);
+    await addFlag('Power', '3V3', p1.x - 20, p1.y + 25, 0);
+    const restNets = ['GND', blk.signals.CS || '3V3', blk.signals.SCK, blk.signals.MOSI, blk.signals.MISO];
+    for (let i = 0; i < restNets.length; i++) {{
+      await stubPin(j.byNum[String(i + 2)], restNets[i]);
+    }}
+  }} else if (slot.kind === 'i2s_hdr') {{
+    const blk = SPEC.blocks[slot.block_indices[0]];
+    const jX = snap10(cx + 40);
+    const jY = snap5Odd(cy);
+    const j = await addPart(SPEC.lcsc.HDR_6P, blk.designators[0], jX, jY, 0);
+    const p1 = j.byNum['1'];
+    await addWire([[p1.x, p1.y], [p1.x - 20, p1.y], [p1.x - 20, p1.y + 25]]);
+    await addFlag('Power', '3V3', p1.x - 20, p1.y + 25, 0);
+    await stubPin(j.byNum['2'], 'GND');
+    await stubPin(j.byNum['3'], blk.signals.BCLK);
+    await stubPin(j.byNum['4'], blk.signals.LRC);
+    await stubPin(j.byNum['5'], blk.signals.DATA || 'GND');
+    const p6 = j.byNum['6'];
+    await addWire([[p6.x, p6.y], [p6.x - 20, p6.y], [p6.x - 20, p6.y - 20]]);
+    await addFlag('Ground', 'GND', p6.x - 20, p6.y - 20, 0);
   }}
+
+  explicitModuleGroups.push({{
+    title: slot.title,
+    designators: slot.designators,
+    targetBox: {{
+      minX: slot.min_x,
+      minY: slot.min_y,
+      maxX: slot.max_x,
+      maxY: slot.max_y,
+    }},
+  }});
 }}
 
-const explicitModuleGroups = [
-  {{ title: '电源去耦与复位电路', designators: ['C1', 'C2', 'R1', 'C3'] }},
-  {{ title: 'ESP32 主控核心', designators: ['U1'] }},
-];
-if (zoneI2cDes.length) explicitModuleGroups.push({{ title: i2cTitle, designators: zoneI2cDes }});
-if (zoneLeftDes.length) explicitModuleGroups.push({{ title: '人机交互与 GPIO 外设', designators: zoneLeftDes }});
-if (zoneRightBotDes.length) explicitModuleGroups.push({{ title: '电池接口与 ADC 电压采样', designators: zoneRightBotDes }});
+// Phase 2: Sync Source writes -> draw all multi-branch T-junction wires via SCH_PrimitiveWire.create (0 DRC, real junction dots!)
+await eda.sch_Document.waitForAllDocsConsistent({{ timeoutMs: 15000 }});
+if (pendingJunctionWires.length > 0) {{
+  for (const flatLine of pendingJunctionWires) {{
+    await eda.sch_PrimitiveWire.create(flatLine);
+  }}
+  await eda.sch_Document.save();
+}}
+for (const lbl of pendingPostJunctionLabels) {{
+  await addLabel(lbl.net, lbl.x, lbl.y, lbl.alignMode);
+}}
+await eda.sch_Document.waitForAllDocsConsistent({{ timeoutMs: 15000 }});
 
-await eda.sch_Document.waitForAllDocsConsistent({{ timeoutMs: 60000 }});
+// Phase 3: Align all outward NetLabels (RIGHT_MIDDLE on left stubs, LEFT_MIDDLE on right stubs, +4u anchor gap)
 if (desiredNetLabelAligns.length > 0) {{
   const gap = DRAFTING.outwardNetLabelAlignment ? Number(DRAFTING.netLabelAnchorGap ?? 4) : 0;
   const allNl = (await eda.sch_PrimitiveAttribute.getAll()) || [];
@@ -1037,18 +1654,18 @@ if (desiredNetLabelAligns.length > 0) {{
       }});
     }}
   }}
-  await eda.sch_Document.waitForAllDocsConsistent({{ timeoutMs: 60000 }});
+  await eda.sch_Document.waitForAllDocsConsistent({{ timeoutMs: 15000 }});
 }}
 {build_attribute_clearance_js_snippet()}
 {build_module_framing_js_snippet()}
 const attrPass = await repositionCollidingComponentAttributes();
 if (attrPass.count > 0) {{
-  await eda.sch_Document.waitForAllDocsConsistent({{ timeoutMs: 60000 }});
+  await eda.sch_Document.waitForAllDocsConsistent({{ timeoutMs: 15000 }});
 }}
 const framePass = await drawModularCircuitFrames(explicitModuleGroups);
 
 await eda.sch_Document.save();
-const consistent = await eda.sch_Document.waitForAllDocsConsistent({{ timeoutMs: 60000 }});
+const consistent = await eda.sch_Document.waitForAllDocsConsistent({{ timeoutMs: 15000 }});
 const drc = await eda.sch_Drc.check(true, false, true);
 
 let pngB64 = '';
@@ -1077,6 +1694,8 @@ return {{
   consistent,
   drcCount: Array.isArray(drc) ? drc.length : -1,
   drc,
+  frameCount: framePass && Array.isArray(framePass.modules) ? framePass.modules.length : 0,
+  frames: framePass ? framePass.modules : [],
   pngB64,
 }};
 """
@@ -1183,9 +1802,9 @@ def synthesize_schematic_from_firmware(
                 "--code-file",
                 str(script_path).replace("\\", "/"),
                 "--timeout",
-                "120000",
+                "180000",
             ],
-            timeout=135,
+            timeout=195,
         )
         if not invoked.get("ok"):
             raise RuntimeError(f"Live schematic synthesis failed: {invoked.get('error')}")
