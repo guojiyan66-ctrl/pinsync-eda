@@ -416,9 +416,9 @@ def build_module_framing_js_snippet() -> str:
     Expects `identity` and `DRAFTING` in scope.
     """
     return r"""
-async function drawModularCircuitFrames() {
+async function drawModularCircuitFrames(explicitGroups = null) {
   if (!DRAFTING.enableModuleFrames) {
-    return { drawn: 0, skippedIdempotent: false, shiftedGroups: 0, modules: [] };
+    return { drawn: 0, skippedIdempotent: false, modules: [] };
   }
 
   const snapGrid = (v) => Math.round(Number(v) / (DRAFTING.fineGridStep || 5)) * (DRAFTING.fineGridStep || 5);
@@ -536,6 +536,7 @@ async function drawModularCircuitFrames() {
         id: pid,
         designator: des,
         mfg,
+        pinCount: pins.length,
         kv: {},
         box,
         nets: new Set(),
@@ -707,15 +708,56 @@ async function drawModularCircuitFrames() {
       }
     }
 
+    const clusters = [];
+
+    if (Array.isArray(explicitGroups) && explicitGroups.length > 0) {
+      const desToPid = new Map();
+      for (const [pid, info] of partInfo.entries()) {
+        desToPid.set(info.designator, pid);
+      }
+      for (const grp of explicitGroups) {
+        const memParts = (grp.designators || [])
+          .map((d) => desToPid.get(d))
+          .filter((pid) => Boolean(pid));
+        if (memParts.length === 0) continue;
+        clusters.push({
+          fgIds: new Set(),
+          partIds: memParts,
+          signalNets: new Set(),
+          explicitTitle: grp.title || '',
+        });
+      }
+      for (const cl of clusters) {
+        let b = emptyBox();
+        for (const pid of cl.partIds) b = unionBox(b, partInfo.get(pid).box);
+        cl.rawBox = b;
+        cl.designators = cl.partIds.map((pid) => partInfo.get(pid).designator).sort();
+      }
+      return { clusters, partInfo };
+    }
+
     // Seed clusters from JLCEDA's native topological getFunctionGroups
+    // Hub-MCU guard: never let a high-pin-count MCU (>=14 pins, e.g. ESP32/STM32/RP2040)
+    // swallow unrelated peripheral sub-circuits across long-distance NetLabels.
     const fgRes = await eda.sch_SourceDocument.getFunctionGroups(identity);
     const rawGroups = (fgRes && fgRes.ok && Array.isArray(fgRes.value)) ? fgRes.value : [];
     const assignedParts = new Set();
-    const clusters = [];
 
     for (const g of rawGroups) {
       const memParts = (g.members || []).filter((id) => partInfo.has(id) && !assignedParts.has(id));
       if (memParts.length === 0) continue;
+      const hasHubMcu = memParts.some((id) => {
+        const p = partInfo.get(id);
+        return p && p.pinCount >= 14 && /^U\d+$/i.test(p.designator);
+      });
+      if (hasHubMcu && memParts.length > 6) {
+        // Split into spatial/physical sub-clusters around the MCU instead of one giant sheet-wide box
+        for (const id of memParts) {
+          assignedParts.add(id);
+          clusters.push({ fgIds: new Set(), partIds: [id], signalNets: new Set() });
+        }
+        continue;
+      }
       for (const id of memParts) assignedParts.add(id);
       clusters.push({
         fgIds: new Set([g.groupId]),
@@ -928,7 +970,7 @@ async function drawModularCircuitFrames() {
   const frames = clusters.map((cl, idx) => ({
     idx,
     cl,
-    title: `${idx + 1}. ${inferModuleBaseName(cl)}`,
+    title: `${idx + 1}. ${cl.explicitTitle || inferModuleBaseName(cl)}`,
     box: {
       minX: snapGrid(cl.rawBox.minX - padX),
       minY: snapGrid(cl.rawBox.minY - padY),
@@ -939,20 +981,41 @@ async function drawModularCircuitFrames() {
 
   // Aesthetic grid alignment 1: align top edges (and optionally bottom edges when level) of frames in the same horizontal row
   const topMaxY = Math.max(...frames.map((f) => f.box.maxY));
-  const topRowFrames = frames.filter((f) => topMaxY - f.box.maxY <= 30);
+  const topRowFrames = frames.filter((f) => topMaxY - f.box.maxY <= 45);
   for (const f of topRowFrames) {
     f.box.maxY = topMaxY;
   }
+  const lowerFrames = frames.filter((f) => !topRowFrames.includes(f));
   if (DRAFTING.alignRowHeights && topRowFrames.length >= 2) {
-    const sharedBotY = Math.min(...topRowFrames.map((f) => f.box.minY));
-    const maxSpread = Math.max(...topRowFrames.map((f) => f.box.minY)) - sharedBotY;
-    const lowerFrames = frames.filter((f) => !topRowFrames.includes(f));
-    const needTitleGap = titleFontSize + titleOffsetY + 12;
-    const clearOfLower = lowerFrames.every((lf) => sharedBotY >= lf.box.maxY + needTitleGap);
-    if (maxSpread <= 80 && clearOfLower) {
-      for (const f of topRowFrames) {
-        f.box.minY = sharedBotY;
+    const shortTopFrames = topRowFrames.filter((f) => {
+      const h = f.box.maxY - f.box.minY;
+      return h <= 360;
+    });
+    if (shortTopFrames.length >= 2) {
+      const sharedBotY = Math.min(...shortTopFrames.map((f) => f.box.minY));
+      const maxSpread = Math.max(...shortTopFrames.map((f) => f.box.minY)) - sharedBotY;
+      const needTitleGap = titleFontSize + titleOffsetY + 12;
+      const clearOfLower = lowerFrames.every(
+        (lf) =>
+          Math.min(lf.box.maxX, Math.max(...shortTopFrames.map((sf) => sf.box.maxX))) <=
+            Math.max(lf.box.minX, Math.min(...shortTopFrames.map((sf) => sf.box.minX))) ||
+          sharedBotY >= lf.box.maxY + needTitleGap
+      );
+      if (maxSpread <= 80 && clearOfLower) {
+        for (const f of shortTopFrames) {
+          f.box.minY = sharedBotY;
+        }
       }
+    }
+  }
+  if (DRAFTING.alignRowHeights && lowerFrames.length >= 2) {
+    const lowTopY = Math.max(...lowerFrames.map((f) => f.box.maxY));
+    const lowBotY = Math.min(...lowerFrames.map((f) => f.box.minY));
+    if (lowTopY - Math.min(...lowerFrames.map((f) => f.box.maxY)) <= 50) {
+      for (const f of lowerFrames) f.box.maxY = lowTopY;
+    }
+    if (Math.max(...lowerFrames.map((f) => f.box.minY)) - lowBotY <= 60) {
+      for (const f of lowerFrames) f.box.minY = lowBotY;
     }
   }
 
@@ -1016,13 +1079,22 @@ async function drawModularCircuitFrames() {
     }
   }
 
-  // Equalize horizontal gutters between adjacent frames in the same visual row (e.g., all 20u)
+  // Equalize horizontal gutters between truly adjacent frames in the same visual row (never stretch across an intervening center column!)
   if (equalizeRowGutters && topRowFrames.length >= 2) {
     const rowSorted = [...topRowFrames].sort((a, b) => a.box.minX - b.box.minX);
     for (let i = 0; i + 1 < rowSorted.length; i += 1) {
       const leftF = rowSorted[i];
       const rightF = rowSorted[i + 1];
       const curGap = rightF.box.minX - leftF.box.maxX;
+      // Skip if another frame (e.g., a central MCU column) sits between leftF and rightF, or gap is a full missing column
+      const hasIntervening = frames.some(
+        (other) =>
+          other !== leftF &&
+          other !== rightF &&
+          other.box.minX < rightF.box.minX &&
+          other.box.maxX > leftF.box.maxX
+      );
+      if (hasIntervening || curGap > 120) continue;
       if (curGap > targetGutter + 4) {
         // Distribute excess whitespace evenly into facing frame borders so adjacent gaps match targetGutter
         const extra = curGap - targetGutter;
