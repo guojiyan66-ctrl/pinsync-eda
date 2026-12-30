@@ -67,8 +67,8 @@ pinsync agent-fix --live --wifi \
 pinsync synth-sch --firmware examples/case1_lx_player_esp32/firmware --name MusicPlayer --out tmp/live_synth_demo --apply-live
 ```
 
-- **真机实测结果**（`PinSync_Synth_MusicPlayer_665419`，详见 [live_synth_report.json](./examples/case1_lx_player_esp32/live_synth_report.json)）：
-  - 嘉立创原生 `sch_Drc.check`：**`0 违规`**
+- **真机实测结果**（`PinSync_Synth_MusicPlayerClean_750653`，遵循 [drafting_standards.yaml](./rules/drafting_standards.yaml) 防遮挡绘图规范，详见 [live_synth_report.json](./examples/case1_lx_player_esp32/live_synth_report.json)）：
+  - 嘉立创原生 `sch_Drc.check`：**`0 违规`**（单源命名防重复字 + 左侧动态引线长度防压框 + L 型水平引出 + RC 水平桥接零 T 型悬空）
   - 回读实时网表 PinSync Lint：**`0 Error / 0 Warning`**
   - 回读实时网表与源码双向 Diff：**`12/12 引脚 100% 匹配，0 差异`**
 
@@ -143,8 +143,8 @@ python benchmarks/run_matrix.py --deterministic --verify-compile
 
 ```text
 pinsync-eda/
-├── src/pinsync_eda/       # 核心引擎：.eprj3/CLI 提取器、MCU 体检器、固件 Diff、BSP 生成、Agent 编排
-├── rules/                 # 声明式 MCU 引脚与电气约束规则库（ESP32 / STM32F103 / RP2040）
+├── src/pinsync_eda/       # 核心引擎：.eprj3/CLI 提取、MCU 体检、固件 Diff、BSP 生成、AI ECO、码生图
+├── rules/                 # 声明式 MCU 约束规则库（ESP32 / STM32F103 / RP2040）与防遮挡绘图规范（drafting_standards.yaml）
 ├── skills/pinsync-eda/    # 通用 Agent Skill（SKILL.md，适配 Antigravity / Claude Code / Codex / Trae）
 ├── examples/              # 5 个可运行测试案例（含正常工程、软硬错配、引脚陷阱、跨芯片、残缺异常）
 ├── benchmarks/            # 多模型统一评测脚本与各厂商实测日志/报告

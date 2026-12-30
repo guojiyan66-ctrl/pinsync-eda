@@ -148,3 +148,18 @@ def load_mcu_rules(mcu_name: str, rules_dir: str | Path | None = None) -> dict[s
         return dict(yaml.safe_load(text))
     except ImportError:
         return _two_pass_yaml(text)
+
+
+def load_drafting_standards(rules_dir: str | Path | None = None) -> dict[str, Any]:
+    """Load declarative anti-overlap schematic drafting standards (`rules/drafting_standards.yaml`)."""
+    base = Path(rules_dir) if rules_dir else default_rules_dir()
+    target = base / "drafting_standards.yaml"
+    if not target.is_file():
+        return {}
+    text = target.read_text(encoding="utf-8")
+    try:
+        import yaml  # type: ignore
+
+        return dict(yaml.safe_load(text))
+    except ImportError:
+        return _two_pass_yaml(text)

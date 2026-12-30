@@ -1,0 +1,30 @@
+# PinSync-EDA Schematic Drafting & Anti-Overlap Standards
+# Enforced automatically by `synth_sch.py`, `eco_planner.py`, and `skills/pinsync-eda/SKILL.md`.
+standard_version: "1.0"
+target_eda: "JLCEDA Pro v4.1.118+"
+
+grid:
+  step: 10
+  enforce_10_grid: true
+  even_pin_header_y_offset: 5  # 2P/4P/6P headers have ±5/±15/±25 pin offsets; place Y ending in 5 so all pins land on 10-grid
+
+net_naming:
+  single_source_naming: true
+  omit_wire_net_when_flag_or_label_present: true
+  rationale: "Omit net on SCH_SourcePrimitiveWire.add whenever a Power/Ground flag or explicit NetLabel names the wire so JLCEDA never stamps duplicate vertical text colliding with flags or component bodies."
+
+label_clearance:
+  anchor_alignment: "left"  # JLCEDA NetLabel (rotation=0) starts at (x, y) and grows rightward
+  char_width_units: 8.2
+  padding_units: 20
+  min_left_stub_length: 50
+  right_stub_length: 30
+  right_component_min_gap: 40
+  vertical_pin_label_strategy: "l_bend_horizontal"  # 20 vertical + 20 horizontal stub before horizontal NetLabel
+  rc_and_divider_topology: "horizontal_bridge"  # Route R->C or R_top->R_bot via a single stepped horizontal bridge wire carrying the NetLabel (zero T-junctions, zero DRC)
+
+pin_hygiene:
+  mark_unused_mcu_pins_no_connect: true
+  remove_orphan_wires_and_labels_on_eco: true
+  verify_wait_barrier: "SCH_Document.waitForAllDocsConsistent"
+  verify_drc_call: "SCH_Drc.check(true, false, true)"

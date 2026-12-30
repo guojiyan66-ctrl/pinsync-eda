@@ -46,6 +46,8 @@ class TestEcoAndAgent(unittest.TestCase):
         self.assertIn("removeWiresAndLabelsOnPin", script)
         self.assertIn("sch_SourcePrimitiveWire.remove", script)
         self.assertIn("sch_SourcePin.setNoConnect", script)
+        self.assertIn("estimateLabelWidth", script)
+        self.assertNotIn("net: '3V3' }", script)
         self.assertIn("sch_SourcePin.getGeometry", script)
         self.assertIn("waitForAllDocsConsistent", script)
         self.assertIn("sch_Drc.check(true, false, true)", script)

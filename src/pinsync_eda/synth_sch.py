@@ -639,6 +639,14 @@ function snap10(v) {{
   return Math.round(Number(v) / 10) * 10;
 }}
 
+// Anti-overlap drafting rule (rules/drafting_standards.yaml):
+// JLCEDA NetLabels (rotation=0) are left-anchored and grow rightward.
+// Compute conservative rendered width so left-side labels NEVER touch pin numbers or symbol bodies.
+function estimateLabelWidth(net) {{
+  const len = String(net || '').length;
+  return Math.max(50, Math.ceil((len * 8.2 + 20) / 10) * 10);
+}}
+
 function normalizePinGpio(pinName) {{
   const raw = String(pinName || '').toUpperCase().trim();
   if (!raw) return '';
@@ -676,6 +684,18 @@ if (SPEC.createNewProject) {{
   if (!info) throw new Error('No active project open in JLCEDA Pro');
   projectUuid = info.uuid;
   friendlyName = info.friendlyName || info.name || projectUuid;
+  // Cleanly reset existing board/schematic only when redrawing a PinSync_Synth_ project
+  if (String(friendlyName).startsWith('PinSync_Synth_')) {{
+    const oldBoards = await eda.dmt_Board.getAllBoardsInfo();
+    for (const b of oldBoards || []) {{
+      if (b && b.name) await eda.dmt_Board.deleteBoard(b.name);
+    }}
+    const oldSchs = await eda.dmt_Schematic.getAllSchematicsInfo();
+    for (const s of oldSchs || []) {{
+      if (s && s.uuid) await eda.dmt_Schematic.deleteSchematic(s.uuid);
+    }}
+    await eda.dmt_Project.waitForReady(projectUuid, 60000);
+  }}
 }}
 
 let schs = await eda.dmt_Schematic.getAllSchematicsInfo();
@@ -735,10 +755,12 @@ async function addPart(lcscId, designator, x, y, rotation = 0) {{
   return {{ primitiveId: res.value.primitiveId, pins: g.value }};
 }}
 
-async function addWire(pts, net) {{
+// Single-source net naming: omit `net` on Wire.add whenever a Power/Ground flag
+// or explicit addNetLabel names the wire, eliminating duplicate overlapping wire text.
+async function addWire(pts) {{
   const line = pts.map(([x, y]) => [snap10(x), snap10(y)]);
-  const res = await eda.sch_SourcePrimitiveWire.add({{ ...identity, line, net }});
-  if (!res.ok) throw new Error(`addWire(${{net}}) failed: ${{res.error.message}}`);
+  const res = await eda.sch_SourcePrimitiveWire.add({{ ...identity, line }});
+  if (!res.ok) throw new Error(`addWire failed: ${{res.error.message}}`);
 }}
 
 async function addLabel(net, x, y) {{
@@ -766,23 +788,33 @@ async function addFlag(type, net, x, y, rotation = 0) {{
   if (!res.ok) throw new Error(`addFlag(${{net}}) failed: ${{res.error.message}}`);
 }}
 
-async function stubPin(pin, net, len = 50) {{
+async function stubPin(pin, net) {{
   const sx = snap10(pin.x), sy = snap10(pin.y);
-  let ex = sx, ey = sy;
-  if (pin.side === 'left') ex -= len;
-  else if (pin.side === 'right') ex += len;
-  else if (pin.side === 'top') ey += len;
-  else ey -= len;
-  await addWire([[sx, sy], [ex, ey]], net);
-  await addLabel(net, ex, ey);
+  if (pin.side === 'left') {{
+    const len = estimateLabelWidth(net);
+    const ex = sx - len;
+    await addWire([[sx, sy], [ex, sy]]);
+    await addLabel(net, ex, sy);
+  }} else if (pin.side === 'right') {{
+    const ex = sx + 30;
+    await addWire([[sx, sy], [ex, sy]]);
+    await addLabel(net, ex, sy);
+  }} else if (pin.side === 'top') {{
+    // L-bend horizontal stub so label stays upright and clear of IC body
+    await addWire([[sx, sy], [sx, sy + 30], [sx + 30, sy + 30]]);
+    await addLabel(net, sx + 30, sy + 30);
+  }} else {{
+    await addWire([[sx, sy], [sx, sy - 20], [sx + 20, sy - 20]]);
+    await addLabel(net, sx + 20, sy - 20);
+  }}
 }}
 
-async function wireHeaderPins(part, netList, stubLen = 50) {{
+async function wireHeaderPins(part, netList) {{
   const sorted = [...part.pins].sort((a, b) => Number(a.pinNumber) - Number(b.pinNumber));
   for (let i = 0; i < sorted.length; i++) {{
     const net = netList[i];
     if (net) {{
-      await stubPin(sorted[i], net, stubLen);
+      await stubPin(sorted[i], net);
     }} else {{
       await eda.sch_SourcePin.setNoConnect({{
         ...identity,
@@ -794,8 +826,8 @@ async function wireHeaderPins(part, netList, stubLen = 50) {{
   }}
 }}
 
-// 1. Place U1: ESP32-WROOM-32E-N4 at center (500, 480)
-const u1 = await addPart(SPEC.lcsc.ESP32_WROOM_32E, 'U1', 500, 480, 0);
+// 1. Place U1: ESP32-WROOM-32E-N4 at center (520, 480)
+const u1 = await addPart(SPEC.lcsc.ESP32_WROOM_32E, 'U1', 520, 480, 0);
 const fixedU1 = {{ '1': 'GND', '2': '3V3', '3': 'ESP_EN', '15': 'GND', '38': 'GND', '39': 'GND' }};
 for (const pin of u1.pins) {{
   const fixedNet = fixedU1[String(pin.pinNumber)];
@@ -803,7 +835,7 @@ for (const pin of u1.pins) {{
   const sigNet = gpio ? SPEC.pinMap[gpio] : '';
   const net = fixedNet || sigNet;
   if (net) {{
-    await stubPin(pin, net, pin.side === 'top' ? 30 : 50);
+    await stubPin(pin, net);
   }} else {{
     await eda.sch_SourcePin.setNoConnect({{
       ...identity,
@@ -814,39 +846,41 @@ for (const pin of u1.pins) {{
   }}
 }}
 
-// 2. MCU Power Decoupling & EN Reset RC (Zone 1: Top-Left)
+// 2. MCU Power Decoupling & EN Reset RC (Zone 1: Top-Left, single-source flag naming)
 async function wireVertCap(part, topNet, botNet) {{
   const top = part.pins.reduce((a, b) => (a.y >= b.y ? a : b));
   const bot = part.pins.reduce((a, b) => (a.y < b.y ? a : b));
-  await addWire([[top.x, top.y], [top.x, top.y + 30]], topNet);
+  await addWire([[top.x, top.y], [top.x, top.y + 30]]);
   await addFlag('Power', topNet, top.x, top.y + 30, 0);
-  await addWire([[bot.x, bot.y], [bot.x, bot.y - 30]], botNet);
+  await addWire([[bot.x, bot.y], [bot.x, bot.y - 30]]);
   await addFlag('Ground', botNet, bot.x, bot.y - 30, 0);
 }}
 
-const c1 = await addPart(SPEC.lcsc.CAP_10UF_0805, 'C1', 140, 620, 90);
+const c1 = await addPart(SPEC.lcsc.CAP_10UF_0805, 'C1', 120, 620, 90);
 await wireVertCap(c1, '3V3', 'GND');
-const c2 = await addPart(SPEC.lcsc.CAP_100NF_0805, 'C2', 200, 620, 90);
+const c2 = await addPart(SPEC.lcsc.CAP_100NF_0805, 'C2', 190, 620, 90);
 await wireVertCap(c2, '3V3', 'GND');
 
-const rEn = await addPart(SPEC.lcsc.RES_100K_0805, 'R1', 270, 660, 90);
-const cEn = await addPart(SPEC.lcsc.CAP_100NF_0805, 'C3', 270, 560, 90);
+const rEn = await addPart(SPEC.lcsc.RES_100K_0805, 'R1', 260, 660, 90);
+const cEn = await addPart(SPEC.lcsc.CAP_100NF_0805, 'C3', 340, 560, 90);
 {{
   const rTop = rEn.pins.reduce((a, b) => (a.y >= b.y ? a : b));
   const rBot = rEn.pins.reduce((a, b) => (a.y < b.y ? a : b));
   const cTop = cEn.pins.reduce((a, b) => (a.y >= b.y ? a : b));
   const cBot = cEn.pins.reduce((a, b) => (a.y < b.y ? a : b));
-  await addWire([[rTop.x, rTop.y], [rTop.x, rTop.y + 30]], '3V3');
+  const midY = snap10((rBot.y + cTop.y) / 2);
+  await addWire([[rTop.x, rTop.y], [rTop.x, rTop.y + 30]]);
   await addFlag('Power', '3V3', rTop.x, rTop.y + 30, 0);
-  await addWire([[rBot.x, rBot.y], [cTop.x, cTop.y]], 'ESP_EN');
-  await addLabel('ESP_EN', rBot.x, snap10((rBot.y + cTop.y) / 2));
-  await addWire([[cBot.x, cBot.y], [cBot.x, cBot.y - 30]], 'GND');
+  // Classic horizontal-bridge RC topology: single continuous wire, zero T-junctions, crisp upright NetLabel
+  await addWire([[rBot.x, rBot.y], [rBot.x, midY], [cTop.x, midY], [cTop.x, cTop.y]]);
+  await addLabel('ESP_EN', rBot.x + 10, midY);
+  await addWire([[cBot.x, cBot.y], [cBot.x, cBot.y - 30]]);
   await addFlag('Ground', 'GND', cBot.x, cBot.y - 30, 0);
 }}
 
-// 3. Modular Peripheral Blocks (Non-overlapping A4 zones)
-let leftSlotX = 160;
-let rightMidX = 790;
+// 3. Modular Peripheral Blocks (Bounding-box & label-width aware A4 layout)
+let leftSlotX = 180;
+let rightMidX = 820;
 let rightBotX = 780;
 
 for (const blk of SPEC.blocks) {{
@@ -855,72 +889,75 @@ for (const blk of SPEC.blocks) {{
   if (blk.kind === 'i2c_pullups') {{
     const nets = [blk.signals.SDA, blk.signals.SCL];
     for (let i = 0; i < 2; i++) {{
-      const rx = 740 + i * 80;
-      const ry = 630;
+      const rx = 740 + i * 160;
+      const ry = 650;
       const rPart = await addPart(SPEC.lcsc.RES_4K7_0805, blk.designators[i], rx, ry, 90);
       const top = rPart.pins.reduce((a, b) => (a.y >= b.y ? a : b));
       const bot = rPart.pins.reduce((a, b) => (a.y < b.y ? a : b));
-      await addWire([[top.x, top.y], [top.x, top.y + 30]], '3V3');
+      await addWire([[top.x, top.y], [top.x, top.y + 30]]);
       await addFlag('Power', '3V3', top.x, top.y + 30, 0);
-      await addWire([[bot.x, bot.y], [bot.x, bot.y - 30]], nets[i]);
-      await addLabel(nets[i], bot.x, bot.y - 30);
+      // L-bend horizontal stub below pull-up resistor: upright label, zero body overlap
+      await addWire([[bot.x, bot.y], [bot.x, bot.y - 20], [bot.x + 20, bot.y - 20]]);
+      await addLabel(nets[i], bot.x + 20, bot.y - 20);
     }}
   }} else if (blk.kind === 'spi_hdr') {{
-    const j = await addPart(SPEC.lcsc.HDR_6P, blk.designators[0], 980, 625, 0);
-    await wireHeaderPins(j, ['3V3', 'GND', blk.signals.CS || '3V3', blk.signals.SCK, blk.signals.MOSI, blk.signals.MISO], 60);
+    const j = await addPart(SPEC.lcsc.HDR_6P, blk.designators[0], 1030, 485, 0);
+    await wireHeaderPins(j, ['3V3', 'GND', blk.signals.CS || '3V3', blk.signals.SCK, blk.signals.MOSI, blk.signals.MISO]);
   }} else if (blk.kind === 'i2c_oled_hdr') {{
     const j = await addPart(SPEC.lcsc.HDR_4P, blk.designators[0], rightMidX, 485, 0);
-    rightMidX += 160;
-    await wireHeaderPins(j, ['3V3', 'GND', blk.signals.SCL, blk.signals.SDA], 50);
+    rightMidX += 180;
+    await wireHeaderPins(j, ['3V3', 'GND', blk.signals.SCL, blk.signals.SDA]);
   }} else if (blk.kind === 'i2c_bme280') {{
-    const u = await addPart(SPEC.lcsc.BME280, blk.designators[0], 800, 495, 0);
+    const u = await addPart(SPEC.lcsc.BME280, blk.designators[0], 840, 495, 0);
     const bmeMap = {{ '1': 'GND', '2': '3V3', '3': blk.signals.SDA, '4': blk.signals.SCL, '5': 'GND', '6': '3V3', '7': 'GND', '8': '3V3' }};
     for (const p of u.pins) {{
-      await stubPin(p, bmeMap[String(p.pinNumber)], 40);
+      await stubPin(p, bmeMap[String(p.pinNumber)]);
     }}
   }} else if (blk.kind === 'i2s_hdr') {{
-    const j = await addPart(SPEC.lcsc.HDR_6P, blk.designators[0], leftSlotX + 20, 345, 0);
+    const j = await addPart(SPEC.lcsc.HDR_6P, blk.designators[0], leftSlotX, 345, 0);
     leftSlotX += 140;
-    await wireHeaderPins(j, ['3V3', 'GND', blk.signals.BCLK, blk.signals.LRC, blk.signals.DATA || 'GND', 'GND'], 50);
+    await wireHeaderPins(j, ['3V3', 'GND', blk.signals.BCLK, blk.signals.LRC, blk.signals.DATA || 'GND', 'GND']);
   }} else if (blk.kind === 'encoder_hdr') {{
-    const j = await addPart(SPEC.lcsc.HDR_4P, blk.designators[0], leftSlotX + 20, 345, 0);
+    const j = await addPart(SPEC.lcsc.HDR_4P, blk.designators[0], leftSlotX, 345, 0);
     leftSlotX += 140;
-    await wireHeaderPins(j, ['GND', blk.signals.A, blk.signals.B, blk.signals.SW || 'GND'], 50);
+    await wireHeaderPins(j, ['GND', blk.signals.A, blk.signals.B, blk.signals.SW || 'GND']);
   }} else if (blk.kind === 'led') {{
     const rx = leftSlotX;
-    leftSlotX += 100;
+    leftSlotX += 120;
     const rPart = await addPart(SPEC.lcsc.RES_1K_0805, blk.designators[0], rx, 450, 90);
     const ledPart = await addPart(SPEC.lcsc.LED_RED_0805, blk.designators[1], rx, 350, 90);
     const rTop = rPart.pins.reduce((a, b) => (a.y >= b.y ? a : b));
     const rBot = rPart.pins.reduce((a, b) => (a.y < b.y ? a : b));
     const ledPos = ledPart.pins.find(p => p.pinName === '+' || p.pinNumber === '2') || ledPart.pins[0];
     const ledNeg = ledPart.pins.find(p => p.pinName === '-' || p.pinNumber === '1') || ledPart.pins[1];
-    await addWire([[rTop.x, rTop.y], [rTop.x, rTop.y + 30]], blk.signals.CTRL);
-    await addLabel(blk.signals.CTRL, rTop.x, rTop.y + 30);
-    await addWire([[rBot.x, rBot.y], [ledPos.x, ledPos.y]], blk.designators[1] + '_ANODE');
-    await addWire([[ledNeg.x, ledNeg.y], [ledNeg.x, ledNeg.y - 30]], 'GND');
+    // L-bend horizontal stub on top of resistor so label stays horizontal and clear
+    await addWire([[rTop.x, rTop.y], [rTop.x, rTop.y + 20], [rTop.x + 20, rTop.y + 20]]);
+    await addLabel(blk.signals.CTRL, rTop.x + 20, rTop.y + 20);
+    await addWire([[rBot.x, rBot.y], [ledPos.x, ledPos.y]]);
+    await addWire([[ledNeg.x, ledNeg.y], [ledNeg.x, ledNeg.y - 30]]);
     await addFlag('Ground', 'GND', ledNeg.x, ledNeg.y - 30, 0);
   }} else if (blk.kind === 'adc_divider') {{
     const [rTopDes, rBotDes, jDes] = blk.designators;
     const rTop = await addPart(SPEC.lcsc.RES_100K_0805, rTopDes, rightBotX, 380, 90);
-    const rBot = await addPart(SPEC.lcsc.RES_100K_0805, rBotDes, rightBotX, 290, 90);
-    const jBat = await addPart(SPEC.lcsc.HDR_2P, jDes, rightBotX + 120, 345, 0);
-    rightBotX += 200;
+    const rBot = await addPart(SPEC.lcsc.RES_100K_0805, rBotDes, rightBotX + 90, 290, 90);
+    const jBat = await addPart(SPEC.lcsc.HDR_2P, jDes, rightBotX + 210, 345, 0);
+    rightBotX += 260;
     const rt = rTop.pins.reduce((a, b) => (a.y >= b.y ? a : b));
     const rb = rTop.pins.reduce((a, b) => (a.y < b.y ? a : b));
     const bt = rBot.pins.reduce((a, b) => (a.y >= b.y ? a : b));
     const bb = rBot.pins.reduce((a, b) => (a.y < b.y ? a : b));
-    await addWire([[rt.x, rt.y], [rt.x, rt.y + 30]], 'VBAT');
+    const midY = snap10((rb.y + bt.y) / 2);
+    await addWire([[rt.x, rt.y], [rt.x, rt.y + 30]]);
     await addFlag('Power', 'VBAT', rt.x, rt.y + 30, 0);
-    await addWire([[rb.x, rb.y], [bt.x, bt.y]], blk.signals.ADC);
-    await addLabel(blk.signals.ADC, rb.x, snap10((rb.y + bt.y) / 2));
-    await addWire([[bb.x, bb.y], [bb.x, bb.y - 30]], 'GND');
+    await addWire([[rb.x, rb.y], [rb.x, midY], [bt.x, midY], [bt.x, bt.y]]);
+    await addLabel(blk.signals.ADC, rb.x + 10, midY);
+    await addWire([[bb.x, bb.y], [bb.x, bb.y - 30]]);
     await addFlag('Ground', 'GND', bb.x, bb.y - 30, 0);
-    await wireHeaderPins(jBat, ['VBAT', 'GND'], 40);
+    await wireHeaderPins(jBat, ['VBAT', 'GND']);
   }} else if (blk.kind === 'gpio_hdr') {{
-    const j = await addPart(SPEC.lcsc.HDR_2P, blk.designators[0], leftSlotX + 20, 325, 0);
-    leftSlotX += 110;
-    await wireHeaderPins(j, [blk.signals.SIG, 'GND'], 40);
+    const j = await addPart(SPEC.lcsc.HDR_2P, blk.designators[0], leftSlotX, 325, 0);
+    leftSlotX += 130;
+    await wireHeaderPins(j, [blk.signals.SIG, 'GND']);
   }}
 }}
 

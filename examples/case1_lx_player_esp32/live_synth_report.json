@@ -1,5 +1,5 @@
 {
-  "project_name": "MusicPlayer",
+  "project_name": "MusicPlayerClean",
   "mcu": "esp32-wroom-32",
   "firmware_path": "examples/case1_lx_player_esp32/firmware",
   "signal_count": 12,
@@ -92,16 +92,16 @@
       ]
     }
   ],
-  "script_path": "tmp/live_synth_demo/synth_schematic.js",
-  "ir_path": "tmp/live_synth_demo/synth_ir.json",
+  "script_path": "tmp/live_synth_clean/synth_schematic.js",
+  "ir_path": "tmp/live_synth_clean/synth_ir.json",
   "ir_lint_errors": 0,
   "ir_lint_warnings": 0,
   "live_applied": true,
-  "live_project_name": "PinSync_Synth_MusicPlayer_665419",
+  "live_project_name": "PinSync_Synth_MusicPlayerClean_750653",
   "live_drc_count": 0,
   "live_lint_errors": 0,
   "live_lint_warnings": 0,
   "live_diff_errors": 0,
-  "live_screenshot_path": "tmp/live_synth_demo/synth_schematic.png",
+  "live_screenshot_path": "tmp/live_synth_clean/synth_schematic.png",
   "converged": true
 }

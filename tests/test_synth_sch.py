@@ -8,6 +8,7 @@ import unittest
 
 from pinsync_eda.diff_engine import diff_schematic_and_firmware
 from pinsync_eda.ir import HardwareIR
+from pinsync_eda.rules_loader import load_drafting_standards
 from pinsync_eda.synth_sch import synthesize_schematic_from_firmware
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -46,6 +47,8 @@ class TestSynthSchematic(unittest.TestCase):
             script = Path(rep.script_path).read_text(encoding="utf-8")
             self.assertIn("sch_SourcePrimitiveComponent.add", script)
             self.assertIn("sch_SourcePin.setNoConnect", script)
+            self.assertIn("estimateLabelWidth", script)
+            self.assertNotIn("line, net", script)
             self.assertIn("waitForAllDocsConsistent", script)
             self.assertIn("sch_Drc.check(true, false, true)", script)
 
@@ -76,6 +79,12 @@ class TestSynthSchematic(unittest.TestCase):
             self.assertNotEqual(remapped["STATUS_LED"], "GPIO34")
             self.assertNotEqual(remapped["RELAY"], "GPIO12")
             self.assertIn(remapped["VBAT_ADC"], {"GPIO32", "GPIO33", "GPIO34", "GPIO35", "GPIO36", "GPIO39"})
+
+    def test_drafting_standards_ruleset_loads(self) -> None:
+        std = load_drafting_standards()
+        self.assertTrue(std["grid"]["enforce_10_grid"])
+        self.assertTrue(std["net_naming"]["single_source_naming"])
+        self.assertGreater(std["label_clearance"]["char_width_units"], 0)
 
 
 if __name__ == "__main__":

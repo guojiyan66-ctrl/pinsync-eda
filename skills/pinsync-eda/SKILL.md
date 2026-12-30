@@ -20,7 +20,12 @@ description: >-
 1. **Never guess pin numbers, API signatures, or electrical rules from memory.** Always run the deterministic `pinsync` CLI engine first and base every fix on its structured JSON/Markdown diagnostics.
 2. **Never concurrently mutate `.eprj3` files on disk while a live JLCEDA Pro session owns the same project.** Use offline `.eprj3` mode OR live `--live` CLI mode, never both simultaneously on the same folder.
 3. **Never close sessions with `origin: "user"`.** Any session opened by CLI automation must be closed with `--destroy`.
-4. **Every ECO writeback must align to 10-grid steps and await `SCH_Document.waitForAllDocsConsistent()` before `SCH_Drc.check(true, false, true)`.**
+4. **Every ECO writeback or synthesized schematic MUST obey the Anti-Overlap Schematic Drafting Standard (`rules/drafting_standards.yaml`)**:
+   - **10-Grid Alignment**: Snap all wire/flag/label coordinates to multiples of 10 (`even-pin` 2P/4P/6P headers must be placed at `y` ending in `5` so all pins land on the 10-grid).
+   - **Single-Source Net Naming**: Whenever a wire connects to a `Power`/`Ground` NetFlag or explicit `addNetLabel`, **omit `net` in `SCH_SourcePrimitiveWire.add`** so JLCEDA never stamps duplicate vertical/midline wire text overlapping flags or component bodies.
+   - **Dynamic Left-Pin Stub Clearance**: Because JLCEDA `addNetLabel` (`rotation=0`) is left-anchored and grows rightward, left-side pin stubs MUST extend by `max(50, ceil((len(net) * 8.2 + 20) / 10) * 10)` so labels finish strictly left of `pin.x - 10` and NEVER overlap pin numbers or symbol boxes.
+   - **L-Bend Horizontal Labels for Top/Bottom Pins**: For vertical pins (e.g., top IC pins, pull-up resistor bottom pins, vertical divider midpoints), route an L-shaped horizontal stub (`20` vertical + `20` horizontal) before placing an upright `addNetLabel` clear of component bodies.
+   - **Wait Barrier & DRC**: Always await `SCH_Document.waitForAllDocsConsistent()` before `SCH_Drc.check(true, false, true)` and confirm 0 violations.
 
 ## Standard 5-Step Closed-Loop Workflow
 

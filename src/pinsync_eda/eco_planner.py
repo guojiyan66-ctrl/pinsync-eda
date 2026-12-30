@@ -420,6 +420,13 @@ function snap10(v) {{
   return Math.round(Number(v) / 10) * 10;
 }}
 
+// Anti-overlap drafting rule (rules/drafting_standards.yaml):
+// Left-side NetLabels grow rightward; dynamically size stub so label never touches pin/body.
+function estimateLabelWidth(net) {{
+  const len = String(net || '').length;
+  return Math.max(50, Math.ceil((len * 8.2 + 20) / 10) * 10);
+}}
+
 let pullupOffsetX = 0;
 
 for (const act of ECO_ACTIONS) {{
@@ -448,7 +455,7 @@ for (const act of ECO_ACTIONS) {{
       }});
     }}
 
-    // Clear No-Connect on replacement pin, then draw clean 10-grid stub + NetLabel
+    // Clear No-Connect on replacement pin, then draw anti-overlap 10-grid stub + NetLabel
     await eda.sch_SourcePin.setNoConnect({{
       ...identity,
       primitiveId: mcuId,
@@ -456,18 +463,33 @@ for (const act of ECO_ACTIONS) {{
       noConnect: false,
     }});
 
-    const len = 50;
     const sx = snap10(newPin.x);
     const sy = snap10(newPin.y);
-    let ex = sx, ey = sy;
-    if (newPin.side === 'left') ex -= len;
-    else if (newPin.side === 'right') ex += len;
-    else if (newPin.side === 'top') ey += len;
-    else ey -= len;
+    let linePts = [];
+    let lx = sx, ly = sy;
+    if (newPin.side === 'left') {{
+      const len = estimateLabelWidth(act.target_net);
+      lx = sx - len;
+      ly = sy;
+      linePts = [[sx, sy], [lx, ly]];
+    }} else if (newPin.side === 'right') {{
+      lx = sx + 30;
+      ly = sy;
+      linePts = [[sx, sy], [lx, ly]];
+    }} else if (newPin.side === 'top') {{
+      lx = sx + 30;
+      ly = sy + 30;
+      linePts = [[sx, sy], [sx, sy + 30], [lx, ly]];
+    }} else {{
+      lx = sx + 20;
+      ly = sy - 20;
+      linePts = [[sx, sy], [sx, sy - 20], [lx, ly]];
+    }}
 
-    const wRes = await eda.sch_SourcePrimitiveWire.add({{ ...identity, line: [[sx, sy], [ex, ey]], net: act.target_net }});
+    // Single-source naming: omit `net` on Wire.add because explicit NetLabel names it
+    const wRes = await eda.sch_SourcePrimitiveWire.add({{ ...identity, line: linePts }});
     if (!wRes.ok) throw new Error('Wire add failed: ' + wRes.error.message);
-    const lRes = await eda.sch_SourcePrimitiveAttribute.addNetLabel({{ ...identity, net: act.target_net, x: ex, y: ey, rotation: 0, mirror: false }});
+    const lRes = await eda.sch_SourcePrimitiveAttribute.addNetLabel({{ ...identity, net: act.target_net, x: lx, y: ly, rotation: 0, mirror: false }});
     if (!lRes.ok) throw new Error('NetLabel add failed: ' + lRes.error.message);
     report.applied.push(act);
   }} else if (act.action_type === 'ADD_I2C_PULLUP') {{
@@ -477,9 +499,9 @@ for (const act of ECO_ACTIONS) {{
       report.skipped.push({{ action: act, reason: 'Pull-up device lookup failed for ' + act.part_lcsc }});
       continue;
     }}
-    const rx = 860 + pullupOffsetX;
-    const ry = 620;
-    pullupOffsetX += 90;
+    const rx = 800 + pullupOffsetX;
+    const ry = 640;
+    pullupOffsetX += 150;
     const addRes = await eda.sch_SourcePrimitiveComponent.add({{
       ...identity,
       libraryUuid: dev.libraryUuid,
@@ -498,10 +520,10 @@ for (const act of ECO_ACTIONS) {{
     const botPin = gRes.value.reduce((a, b) => (a.y < b.y ? a : b));
     const tx = snap10(topPin.x), ty = snap10(topPin.y);
     const bx = snap10(botPin.x), by = snap10(botPin.y);
-    await eda.sch_SourcePrimitiveWire.add({{ ...identity, line: [[tx, ty], [tx, ty + 30]], net: '3V3' }});
+    await eda.sch_SourcePrimitiveWire.add({{ ...identity, line: [[tx, ty], [tx, ty + 30]] }});
     await eda.sch_SourcePrimitiveComponent.addNetFlag({{ ...identity, type: 'Power', net: '3V3', x: tx, y: ty + 30, rotation: 0, mirror: false }});
-    await eda.sch_SourcePrimitiveWire.add({{ ...identity, line: [[bx, by], [bx, by - 30]], net: act.target_net }});
-    await eda.sch_SourcePrimitiveAttribute.addNetLabel({{ ...identity, net: act.target_net, x: bx, y: by - 30, rotation: 0, mirror: false }});
+    await eda.sch_SourcePrimitiveWire.add({{ ...identity, line: [[bx, by], [bx, by - 20], [bx + 20, by - 20]] }});
+    await eda.sch_SourcePrimitiveAttribute.addNetLabel({{ ...identity, net: act.target_net, x: bx + 20, y: by - 20, rotation: 0, mirror: false }});
     report.applied.push(act);
   }}
 }}
