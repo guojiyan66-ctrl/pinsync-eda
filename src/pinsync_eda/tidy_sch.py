@@ -31,6 +31,7 @@ from pinsync_eda.extractors.lceda_cli import (
     resolve_live_session,
 )
 from pinsync_eda.ir import HardwareIR
+from pinsync_eda.layout_audit import audit_schematic_geometry
 from pinsync_eda.rules_loader import get_drafting_params
 
 
@@ -42,6 +43,7 @@ class TidyReport:
     wires_cleaned: int = 0
     stubs_resized: int = 0
     labels_escaped: int = 0
+    labels_desired: int = 0
     labels_aligned: int = 0
     attrs_repositioned: int = 0
     repositioned_attrs: list[dict[str, Any]] = field(default_factory=list)
@@ -54,6 +56,8 @@ class TidyReport:
     before_screenshot_path: str = ""
     after_screenshot_path: str = ""
     script_path: str = ""
+    layout_audit_passed: bool = True
+    layout_audit: dict[str, Any] = field(default_factory=dict)
     converged: bool = False
 
     def to_dict(self) -> dict[str, Any]:
@@ -2735,6 +2739,7 @@ return {
   wiresCleaned: wiresRebuilt,
   stubsResized: 0,
   labelsEscaped: 0,
+  labelsDesired: desiredAligns.length,
   labelsAligned,
   attrsRepositioned: attrPass.count,
   repositionedAttrs: attrPass.moved,
@@ -2817,6 +2822,15 @@ def tidy_live_schematic(
     after_ir.save(out_root / "after_tidy_ir.json")
     diffs = _compare_electrical_connectivity(before_ir, after_ir)
 
+    audit = audit_schematic_geometry(
+        frames=list(val.get("moduleGroups") or []),
+        labels_desired=int(val.get("labelsDesired", 0)),
+        labels_aligned=int(val.get("labelsAligned", 0)),
+        drc_count=int(val.get("afterDrcCount", -1)),
+        project_name=str(val.get("projectName", before_ir.project_name)),
+        page_name=str(val.get("pageName", before_ir.metadata.get("pageName", ""))),
+    )
+
     report = TidyReport(
         project_name=str(val.get("projectName", before_ir.project_name)),
         before_drc_count=int(val.get("beforeDrcCount", -1)),
@@ -2824,6 +2838,7 @@ def tidy_live_schematic(
         wires_cleaned=int(val.get("wiresCleaned", 0)),
         stubs_resized=int(val.get("stubsResized", 0)),
         labels_escaped=int(val.get("labelsEscaped", 0)),
+        labels_desired=int(val.get("labelsDesired", 0)),
         labels_aligned=int(val.get("labelsAligned", 0)),
         attrs_repositioned=int(val.get("attrsRepositioned", 0)),
         repositioned_attrs=list(val.get("repositionedAttrs") or []),
@@ -2836,7 +2851,9 @@ def tidy_live_schematic(
         before_screenshot_path=before_png_path,
         after_screenshot_path=after_png_path,
         script_path=str(script_path).replace("\\", "/"),
-        converged=(len(diffs) == 0 and int(val.get("afterDrcCount", -1)) == 0),
+        layout_audit_passed=audit.passed,
+        layout_audit=audit.to_dict(),
+        converged=(len(diffs) == 0 and int(val.get("afterDrcCount", -1)) == 0 and audit.passed),
     )
     (out_root / "tidy_report.json").write_text(
         json.dumps(report.to_dict(), ensure_ascii=False, indent=2) + "\n",

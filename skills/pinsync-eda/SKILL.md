@@ -83,7 +83,7 @@ pinsync synth-sch --firmware <path/to/firmware> --out tmp/synth_out --apply-live
 ```
 This automatically synthesizes the MCU minimum system (shared decoupling bus + vertical reset RC with T-tap, plus 4P SWD debug header for STM32/RP2040), auto-adds direct-wired 4.7kOhm I2C pull-ups (supporting simultaneous BME280 + OLED on shared I2C), upgrades buzzer/relay/motor outputs to **NPN S8050 low-side transistor drivers**, dynamically packs all peripheral modules onto an aligned two-row A4 grid with equal `20u` gutters and real Power/Ground symbols, marks unused pins No-Connect, and verifies `sch_Drc.check` = 0.
 
-### Step 7: Audit, Auto-Tidy & Full Modular Relayout (`pinsync tidy`)
+### Step 7: Audit, Auto-Tidy, Full Modular Relayout & Geometry Quality Gate (`pinsync tidy` / `pinsync audit-layout`)
 When an existing JLCEDA Pro schematic has overlapping wire/label text, off-grid stubs, or disorganized placement:
 ```bash
 # In-place anti-overlap cleanup + modular dashed framing (never moves parts):
@@ -91,11 +91,14 @@ pinsync tidy --project <project-name> --page <sheet-name> --out tmp/tidy_out
 
 # Full two-row A4 modular auto-relayout (re-packs parts + rebuilds clean nets + 0-diff equivalence proof):
 pinsync tidy --project <project-name> --relayout --out tmp/relayout_out
+
+# Standalone read-only geometry & visual quality gate (frame overlap, A4 border/title-block clearance, NetLabel collisions, 0 DRC):
+pinsync audit-layout --project <project-name> --format markdown
 ```
-Both modes verify `sch_Drc.check` = 0 and mathematically prove 100% before/after netlist electrical equivalence.
+Both `synth-sch --apply-live` and `tidy` automatically enforce the dual electrical + geometry quality gate (`0 DRC` + `100%` outward label alignment + zero frame overlaps + A4 border/title-block clearance) before reporting `converged: true`.
 
 ### Step 8: Native Zero-Dependency Stdio MCP Server (`pinsync mcp`)
-Expose all 8 PinSync-EDA tools (`pinsync_doctor`, `pinsync_extract`, `pinsync_lint`, `pinsync_diff`, `pinsync_gen_bsp`, `pinsync_agent_fix`, `pinsync_synth_sch`, `pinsync_tidy`) directly to any MCP-compatible host (Antigravity, Claude Code, Codex, Cursor, Trae) via:
+Expose all 9 PinSync-EDA tools (`pinsync_doctor`, `pinsync_extract`, `pinsync_lint`, `pinsync_diff`, `pinsync_gen_bsp`, `pinsync_agent_fix`, `pinsync_synth_sch`, `pinsync_tidy`, `pinsync_audit_layout`) directly to any MCP-compatible host (Antigravity, Claude Code, Codex, Cursor, Trae) via:
 ```bash
 pinsync mcp
 ```

@@ -28,6 +28,7 @@ from pinsync_eda.extractors import (
 )
 from pinsync_eda.extractors.lceda_cli import _run_cli, detect_eda_binary
 from pinsync_eda.ir import HardwareIR
+from pinsync_eda.layout_audit import audit_live_schematic
 from pinsync_eda.linter import lint_hardware_ir
 from pinsync_eda.synth_sch import synthesize_schematic_from_firmware
 from pinsync_eda.tidy_sch import tidy_live_schematic
@@ -164,6 +165,18 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                 "relayout": {"type": "boolean", "description": "Reorganize components onto a clean two-row A4 modular grid while preserving 100% electrical equivalence"},
             },
             "required": ["out"],
+        },
+    },
+    {
+        "name": "pinsync_audit_layout",
+        "description": "Read-only schematic geometry & visual quality gate: audits a live JLCEDA Pro schematic for inter-module frame overlap/tight gutters, A4 border/title-block breaches, NetLabel-on-body collisions, and DRC violations.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "session": {"type": "string"},
+                "project": {"type": "string"},
+                "page": {"type": "string"},
+            },
         },
     },
 ]
@@ -335,6 +348,14 @@ def dispatch_tool(name: str, arguments: dict[str, Any] | None = None) -> dict[st
             project_hint=args.get("project"),
             page_name=args.get("page"),
             relayout=bool(args.get("relayout", False)),
+        )
+        return report.to_dict()
+
+    if name == "pinsync_audit_layout":
+        report = audit_live_schematic(
+            session_id=args.get("session"),
+            project_hint=args.get("project"),
+            page_name=args.get("page"),
         )
         return report.to_dict()
 

@@ -21,6 +21,7 @@ from pinsync_eda.extractors import (
     parse_protel2_netlist,
 )
 from pinsync_eda.ir import HardwareIR
+from pinsync_eda.layout_audit import audit_live_schematic
 from pinsync_eda.linter import lint_hardware_ir
 from pinsync_eda.llm_client import ProviderConfig
 from pinsync_eda.mcp_server import serve_stdio
@@ -285,6 +286,21 @@ def cmd_tidy(args: argparse.Namespace) -> int:
     return 0 if report.converged else 2
 
 
+def cmd_audit_layout(args: argparse.Namespace) -> int:
+    report = audit_live_schematic(
+        session_id=args.session,
+        project_hint=args.project,
+        page_name=args.page,
+    )
+    rendered = report.to_markdown() if args.format == "markdown" else json.dumps(report.to_dict(), ensure_ascii=False, indent=2)
+    if args.out:
+        out_path = Path(args.out)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(rendered + "\n", encoding="utf-8")
+    print(rendered)
+    return 0 if report.passed else 2
+
+
 def cmd_mcp(_args: argparse.Namespace) -> int:
     return serve_stdio()
 
@@ -382,6 +398,14 @@ def build_parser() -> argparse.ArgumentParser:
     tidy.add_argument("--relayout", action="store_true", help="Re-pack existing schematic modules onto a clean two-row A4 grid with 0-diff electrical equivalence proof")
     tidy.add_argument("--out", "-o", required=True, help="Output directory for before/after screenshots, IR equivalence diff, and report")
     tidy.set_defaults(func=cmd_tidy)
+
+    audit = sub.add_parser("audit-layout", help="Run read-only geometry & visual quality gate on a live JLCEDA Pro schematic")
+    audit.add_argument("--session", help="Optional explicit JLCEDA Pro sessionId")
+    audit.add_argument("--project", help="Optional project name/title filter when multiple JLCEDA windows are open")
+    audit.add_argument("--page", help="Optional schematic page name")
+    audit.add_argument("--format", choices=("json", "markdown"), default="markdown")
+    audit.add_argument("--out", "-o", help="Optional report output path")
+    audit.set_defaults(func=cmd_audit_layout)
 
     mcp = sub.add_parser("mcp", help="Run PinSync-EDA as a native stdio MCP (Model Context Protocol) server")
     mcp.set_defaults(func=cmd_mcp)

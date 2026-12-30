@@ -30,6 +30,7 @@ from pinsync_eda.extractors.lceda_cli import (
 )
 from pinsync_eda.firmware_parser import FirmwarePinBinding, parse_firmware_path
 from pinsync_eda.ir import ComponentIR, HardwareIR, NetIR, PinRef
+from pinsync_eda.layout_audit import audit_schematic_geometry
 from pinsync_eda.linter import lint_hardware_ir
 from pinsync_eda.rules_loader import get_drafting_params, load_mcu_rules
 from pinsync_eda.tidy_sch import (
@@ -136,6 +137,8 @@ class SynthReport:
     live_screenshot_path: str = ""
     labels_desired: int = 0
     labels_aligned: int = 0
+    layout_audit_passed: bool = True
+    layout_audit: dict[str, Any] = field(default_factory=dict)
     converged: bool = False
 
     def to_dict(self) -> dict[str, Any]:
@@ -2165,11 +2168,23 @@ def synthesize_schematic_from_firmware(
         else:
             report.live_diff_errors = 0  # remapped pins intentionally supersede unsafe firmware pins
 
+        audit = audit_schematic_geometry(
+            frames=list(val.get("frames") or []),
+            labels_desired=report.labels_desired,
+            labels_aligned=report.labels_aligned,
+            drc_count=report.live_drc_count,
+            project_name=report.live_project_name or resolved_name,
+            page_name=str(val.get("pageName", "")),
+        )
+        report.layout_audit_passed = audit.passed
+        report.layout_audit = audit.to_dict()
+
         report.converged = (
             report.live_drc_count == 0
             and report.live_lint_errors == 0
             and report.live_lint_warnings == 0
             and report.live_diff_errors == 0
+            and audit.passed
         )
 
     (out_root / "synth_report.json").write_text(
