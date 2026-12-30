@@ -51,7 +51,10 @@ module_framing:
   title_color: "#1F4E79"          # Deep engineering navy blue for module section headings
   title_bold: true
   title_offset_y: 5               # Vertical gap above top-left corner of dashed frame
-  min_frame_gutter: 10            # Minimum gap between adjacent module frames (purely graphical, never moves electrical primitives)
+  min_frame_gutter: 15            # Minimum gap between adjacent module frames (purely graphical, never moves electrical primitives)
+  target_frame_gutter: 20         # Target uniform horizontal gutter between adjacent modules in the same row
+  equalize_row_gutters: true      # Automatically balance frame padding so inter-module gutters in a row are visually equal
+  title_block_clearance_y: 205    # Minimum bottom Y for frames above the A4 title block (top edge y=190 -> 15u crisp gap)
   align_row_heights: true         # Align both top and bottom edges of frames in the same horizontal row when visually level
 
 layout_topology:

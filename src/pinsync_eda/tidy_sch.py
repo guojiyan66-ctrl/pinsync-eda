@@ -424,7 +424,10 @@ async function drawModularCircuitFrames() {
   const snapGrid = (v) => Math.round(Number(v) / (DRAFTING.fineGridStep || 5)) * (DRAFTING.fineGridStep || 5);
   const padX = Number(DRAFTING.framePaddingX ?? 12);
   const padY = Number(DRAFTING.framePaddingY ?? 12);
-  const minGutter = Number(DRAFTING.minFrameGutter ?? 12);
+  const minGutter = Number(DRAFTING.minFrameGutter ?? 15);
+  const targetGutter = Number(DRAFTING.targetFrameGutter ?? 20);
+  const equalizeRowGutters = Boolean(DRAFTING.equalizeRowGutters ?? true);
+  const titleBlockClearanceY = Number(DRAFTING.titleBlockClearanceY ?? 205);
   const frameLineType = Number(DRAFTING.frameLineType ?? 1);
   const frameLineWidth = Number(DRAFTING.frameLineWidth ?? 1);
   const frameCornerRadius = Number(DRAFTING.frameCornerRadius ?? 6);
@@ -552,8 +555,9 @@ async function drawModularCircuitFrames() {
       const obj = { id: fid, x: fx, y: fy, net: fnet, box: emptyBox() };
       const isGnd = isGroundRail(fnet);
       if (isGnd) {
-        expandPt(obj.box, fx - 10, fy - 16);
-        expandPt(obj.box, fx + 10, fy + 4);
+        // JLCEDA Ground symbol bars hang ~19u below the pin anchor -> reserve 20u so dashed frame never touches GND
+        expandPt(obj.box, fx - 12, fy - 20);
+        expandPt(obj.box, fx + 12, fy + 4);
       } else {
         const fw = measureTextWidth(fnet, true);
         expandPt(obj.box, fx - fw / 2, fy - 4);
@@ -1012,11 +1016,39 @@ async function drawModularCircuitFrames() {
     }
   }
 
-  // Keep inside standard A4 inner borders cleanly (left >= 25, right <= 1152, above A4 title block top y=190 -> >= 192)
+  // Equalize horizontal gutters between adjacent frames in the same visual row (e.g., all 20u)
+  if (equalizeRowGutters && topRowFrames.length >= 2) {
+    const rowSorted = [...topRowFrames].sort((a, b) => a.box.minX - b.box.minX);
+    for (let i = 0; i + 1 < rowSorted.length; i += 1) {
+      const leftF = rowSorted[i];
+      const rightF = rowSorted[i + 1];
+      const curGap = rightF.box.minX - leftF.box.maxX;
+      if (curGap > targetGutter + 4) {
+        // Distribute excess whitespace evenly into facing frame borders so adjacent gaps match targetGutter
+        const extra = curGap - targetGutter;
+        const growLeft = snapGrid(extra / 2);
+        const growRight = snapGrid(extra - growLeft);
+        leftF.box.maxX += growLeft;
+        rightF.box.minX -= growRight;
+      } else if (curGap < targetGutter) {
+        const deficit = targetGutter - curGap;
+        const leftSlack = Math.max(0, leftF.box.maxX - (leftF.cl.rawBox.maxX + 6));
+        const rightSlack = Math.max(0, (rightF.cl.rawBox.minX - 6) - rightF.box.minX);
+        const trimL = Math.min(leftSlack, snapGrid(deficit / 2));
+        const trimR = Math.min(rightSlack, snapGrid(deficit - trimL));
+        leftF.box.maxX -= trimL;
+        rightF.box.minX += trimR;
+      }
+    }
+  }
+
+  // Keep inside standard A4 inner borders cleanly (left >= 25, right <= 1148, crisp clearance above A4 title block y=190)
   for (const f of frames) {
     if (f.cl.rawBox.minX >= 30) f.box.minX = Math.max(25, f.box.minX);
-    if (f.cl.rawBox.maxX <= 1152) f.box.maxX = Math.min(1152, f.box.maxX);
-    if (f.cl.rawBox.minY >= 170 && f.box.maxX > 460) f.box.minY = Math.max(192, f.box.minY);
+    if (f.cl.rawBox.maxX <= 1148) f.box.maxX = Math.min(1148, f.box.maxX);
+    if (f.cl.rawBox.minY >= titleBlockClearanceY - 5 && f.box.maxX > 460) {
+      f.box.minY = Math.max(titleBlockClearanceY, f.box.minY);
+    }
   }
   // Re-sync left & right edges of stacked frames in the same column after gutter & A4 clamp
   for (let i = 0; i < frames.length; i += 1) {

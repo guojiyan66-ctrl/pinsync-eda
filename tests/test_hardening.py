@@ -137,6 +137,9 @@ class TestDynamicDraftingInjection(unittest.TestCase):
         self.assertEqual(params["titleFontSize"], 14)
         self.assertTrue(params["titleBold"])
         self.assertTrue(params["alignRowHeights"])
+        self.assertEqual(params["targetFrameGutter"], 20)
+        self.assertTrue(params["equalizeRowGutters"])
+        self.assertEqual(params["titleBlockClearanceY"], 205)
 
     def test_all_three_js_generators_reflect_yaml_overrides(self) -> None:
         custom = {"charWidthUnits": 9.5, "minLeftStubLength": 70, "rightStubLength": 40}
