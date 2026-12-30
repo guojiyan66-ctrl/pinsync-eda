@@ -15,7 +15,9 @@ from __future__ import annotations
 import argparse
 from datetime import datetime, timezone
 import json
+import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 from typing import Any
@@ -31,13 +33,43 @@ from pinsync_eda.linter import lint_hardware_ir
 from pinsync_eda.llm_client import ProviderConfig
 
 
+def _load_dotenv(path: Path) -> None:
+    """Zero-dependency .env loader (never overwrites already-set process env vars)."""
+    if not path.is_file():
+        return
+    for raw in path.read_text(encoding="utf-8", errors="replace").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        k, v = line.split("=", 1)
+        key = k.strip()
+        val = v.strip().strip('"').strip("'")
+        if key and key not in os.environ:
+            os.environ[key] = val
+
+
+def _git_short_rev() -> str:
+    try:
+        out = subprocess.check_output(
+            ["git", "rev-parse", "--short", "HEAD"],
+            cwd=str(REPO_ROOT),
+            stderr=subprocess.DEVNULL,
+            text=True,
+        ).strip()
+        return out or "unknown"
+    except Exception:
+        return "unknown"
+
+
 def run_five_cases(provider: ProviderConfig | None, *, verify_compile: bool = False) -> dict[str, Any]:
     """Execute the canonical 5-case evaluation suite under a single provider (or deterministic)."""
-    label = f"{provider.vendor} ({provider.model})" if provider else "Deterministic Engine Baseline"
+    resolved_model = provider.resolve_model() if provider else "pinsync-core-0.1.0"
+    label = f"{provider.vendor} ({resolved_model})" if provider else "Deterministic Engine Baseline"
     results: dict[str, Any] = {
         "vendor": provider.vendor if provider else "Deterministic",
-        "model": provider.model if provider else "pinsync-core-0.1.0",
+        "model": resolved_model,
         "protocol": provider.protocol if provider else "deterministic",
+        "git_commit": _git_short_rev(),
         "cases": {},
     }
 
@@ -140,35 +172,40 @@ def run_five_cases(provider: ProviderConfig | None, *, verify_compile: bool = Fa
     return results
 
 
-def render_markdown_report(runs: list[dict[str, Any]], timestamp: str, command_used: str) -> str:
+def render_markdown_report(runs: list[dict[str, Any]], timestamp: str, command_used: str, git_commit: str = "") -> str:
     lines = [
         "# PinSync-EDA 多厂商模型统一评测报告（G6）",
         "",
         f"> 生成时间（UTC）：`{timestamp}`  ",
+        f"> 代码版本（Git Commit）：`{git_commit or _git_short_rev()}`  ",
         f"> 复现命令：`{command_used}`  ",
-        "> 评测标准：使用**同一代码版本**与**同一组 5 个标准测试案例（Case 1–Case 5）**，按厂商逐一实测。",
+        f"> 原始日志目录：`benchmarks/runs/{timestamp}/`  ",
+        "> 评测标准：使用**同一代码版本**与**同一组 5 个标准测试案例（Case 1–Case 5）**，按厂商逐一实测（含真实 `arduino-cli` 实编译校验）。",
         "",
-        "| 厂商 | 模型名称 / 版本 | Case 1 (正常ESP32) | Case 2 (错配自愈) | Case 3 (陷阱ECO) | Case 4 (STM32) | Case 5 (残缺鲁棒) | 总通过 | Case 3 耗时 |",
-        "|---|---|---|---|---|---|---|---|---|",
+        "| 厂商 | 模型名称 / 版本 | Case 1 (正常ESP32) | Case 2 (错配自愈) | Case 3 (陷阱ECO) | Case 4 (STM32) | Case 5 (残缺鲁棒) | 总通过 | 轮数 / 驳回 | Case 3 耗时 |",
+        "|---|---|---|---|---|---|---|---|---|---|",
     ]
     for r in runs:
         cs = r["cases"]
         icon = lambda k: "✅" if cs[k]["passed"] else "❌"
-        lat = f"{cs['case3_esp32_traps_eco']['llm_latency_s']}s" if r["protocol"] != "deterministic" else "—"
+        c3 = cs["case3_esp32_traps_eco"]
+        is_det = r["protocol"] == "deterministic"
+        lat = "—" if is_det else f"{c3['llm_latency_s']}s"
+        rounds_col = "—" if is_det else f"{c3['llm_rounds']} 轮 / {c3['llm_rejected']} 驳回"
         lines.append(
             f"| **{r['vendor']}** | `{r['model']}` | {icon('case1_esp32_normal')} | "
             f"{icon('case2_pin_mismatch_heal')} | {icon('case3_esp32_traps_eco')} | "
             f"{icon('case4_stm32_cross_mcu')} | {icon('case5_corrupted_robustness')} | "
-            f"**{r['passed_cases']}/{r['total_cases']}** | {lat} |"
+            f"**{r['passed_cases']}/{r['total_cases']}** | {rounds_col} | {lat} |"
         )
     lines.extend(
         [
             "",
             "## 如何新增并验证更多厂商模型",
             "",
-            "1. 复制 `benchmarks/providers.example.json` 并按需补充模型名称；",
-            "2. 在环境变量中设置对应厂商 API Key（如 `GEMINI_API_KEY`、`DEEPSEEK_API_KEY`、`DASHSCOPE_API_KEY` 等）；",
-            "3. 运行 `python benchmarks/run_matrix.py --config benchmarks/providers.example.json --verify-compile`，脚本将自动跳过未设密钥的厂商，并对全部已配置厂商输出完整实测日志与本报告。",
+            "1. 参考 `benchmarks/providers.example.json`（或创建本地忽略文件 `benchmarks/providers.local.json` / `.env`）；",
+            "2. 在环境变量或 `.env` 中设置对应厂商 API Key（支持 `DEEPSEEK_API_KEY`、`GEMINI_API_KEY`、`ZHIPU_API_KEY`、`OPENAI_API_KEY` 等，且支持 `*_BASE_URL` / `*_MODEL` 覆盖）；",
+            "3. 运行 `python benchmarks/run_matrix.py --config benchmarks/providers.example.json --deterministic --verify-compile`，脚本将自动跳过未设密钥的厂商，并对全部已配置厂商输出完整实测日志与本报告。",
             "",
         ]
     )
@@ -176,19 +213,25 @@ def render_markdown_report(runs: list[dict[str, Any]], timestamp: str, command_u
 
 
 def main() -> int:
+    _load_dotenv(REPO_ROOT / ".env")
+    default_local = REPO_ROOT / "benchmarks" / "providers.local.json"
+    default_cfg = default_local if default_local.is_file() else (REPO_ROOT / "benchmarks" / "providers.example.json")
+
     parser = argparse.ArgumentParser(description="Run PinSync-EDA 5-case benchmark across LLM vendors")
-    parser.add_argument("--config", default=str(REPO_ROOT / "benchmarks" / "providers.example.json"))
+    parser.add_argument("--config", default=str(default_cfg))
     parser.add_argument("--deterministic", action="store_true", help="Include offline deterministic baseline run")
     parser.add_argument("--verify-compile", action="store_true", help="Also run real arduino-cli compile check")
     parser.add_argument("--out-md", default=str(REPO_ROOT / "benchmarks" / "RESULTS.md"))
     args = parser.parse_args()
 
     ts = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    git_rev = _git_short_rev()
     run_dir = REPO_ROOT / "benchmarks" / "runs" / ts
     run_dir.mkdir(parents=True, exist_ok=True)
 
     runs: list[dict[str, Any]] = []
     if args.deterministic:
+        print("Running Deterministic Engine Baseline...", flush=True)
         res = run_five_cases(None, verify_compile=args.verify_compile)
         runs.append(res)
         (run_dir / "deterministic.json").write_text(json.dumps(res, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -203,9 +246,15 @@ def main() -> int:
                 model=item["model"],
                 base_url=item["base_url"],
                 api_key_env=item["api_key_env"],
+                base_url_env=item.get("base_url_env", ""),
+                model_env=item.get("model_env", ""),
+                temperature=float(item.get("temperature", 0.1)),
+                max_tokens=int(item.get("max_tokens", 2048)),
+                timeout_s=int(item.get("timeout_s", 90)),
             )
             if not prov.resolve_api_key():
                 continue
+            print(f"Running {prov.vendor} ({prov.resolve_model()})...", flush=True)
             res = run_five_cases(prov, verify_compile=args.verify_compile)
             runs.append(res)
             safe_name = prov.vendor.lower().replace(" ", "_")
@@ -217,8 +266,10 @@ def main() -> int:
         runs.append(res)
         (run_dir / "deterministic.json").write_text(json.dumps(res, ensure_ascii=False, indent=2), encoding="utf-8")
 
-    cmd_str = "python benchmarks/run_matrix.py --deterministic" + (" --verify-compile" if args.verify_compile else "")
-    md = render_markdown_report(runs, ts, cmd_str)
+    cmd_str = "python benchmarks/run_matrix.py --config benchmarks/providers.example.json --deterministic" + (
+        " --verify-compile" if args.verify_compile else ""
+    )
+    md = render_markdown_report(runs, ts, cmd_str, git_commit=git_rev)
     Path(args.out_md).write_text(md, encoding="utf-8")
     print(md)
     return 0 if all(r["all_passed"] for r in runs) else 1
