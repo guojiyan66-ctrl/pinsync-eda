@@ -1183,6 +1183,45 @@ async function drawModularCircuitFrames(explicitGroups = null) {
   }
   } // end if (!hasExplicitTargetBoxes)
 
+  // Universal Hard Boundary & Non-Overlap Guard (applies to BOTH auto-framed and explicit targetBox layouts!):
+  // 1. Clamp strictly inside A4 inner drawing border (X: 25..1138, >=12u clear of red A4 border at X=1150) & clear of title block (Y >= 205)
+  const a4SafeMinX = 25;
+  const a4SafeMaxX = 1138;
+  for (const f of frames) {
+    f.box.minX = Math.max(a4SafeMinX, f.box.minX);
+    f.box.maxX = Math.min(a4SafeMaxX, f.box.maxX);
+    if (f.box.maxX > 460 && f.cl.rawBox.minY >= titleBlockClearanceY - 15) {
+      f.box.minY = Math.max(titleBlockClearanceY, f.box.minY);
+    }
+  }
+  // 2. Guarantee ZERO horizontal overlap or touching between any two frames sharing a vertical band
+  const sortedByX = [...frames].sort((a, b) => a.box.minX - b.box.minX);
+  for (let i = 0; i < sortedByX.length; i += 1) {
+    for (let j = i + 1; j < sortedByX.length; j += 1) {
+      const leftF = sortedByX[i];
+      const rightF = sortedByX[j];
+      const vOverlap = Math.min(leftF.box.maxY, rightF.box.maxY) - Math.max(leftF.box.minY, rightF.box.minY);
+      if (vOverlap <= 0) continue;
+      const curGap = rightF.box.minX - leftF.box.maxX;
+      if (curGap < minGutter) {
+        // First pull any overshoot back toward planned targetBox boundaries if available
+        if (leftF.cl.targetBox && leftF.box.maxX > leftF.cl.targetBox.maxX) {
+          leftF.box.maxX = Math.max(leftF.cl.targetBox.maxX, Math.min(leftF.box.maxX, rightF.box.minX - minGutter));
+        }
+        if (rightF.cl.targetBox && rightF.box.minX < rightF.cl.targetBox.minX) {
+          rightF.box.minX = Math.min(rightF.cl.targetBox.minX, Math.max(rightF.box.minX, leftF.box.maxX + minGutter));
+        }
+        const gapAfter = rightF.box.minX - leftF.box.maxX;
+        if (gapAfter < minGutter) {
+          const mid = snapGrid((leftF.box.maxX + rightF.box.minX) / 2);
+          const halfG = Math.ceil(minGutter / 2 / 5) * 5;
+          leftF.box.maxX = Math.min(leftF.box.maxX, mid - halfG);
+          rightF.box.minX = Math.max(rightF.box.minX, mid + halfG);
+        }
+      }
+    }
+  }
+
   const targetSpecs = frames.map((f) => ({
     title: f.title,
     designators: f.cl.designators,
@@ -2322,13 +2361,50 @@ def plan_relayout_from_ir(ir: HardwareIR) -> dict[str, Any]:
             return []
         x0, x1, gutter = 45, 1135, 20
         avail = (x1 - x0) - gutter * (len(cls_list) - 1)
-        weights = [max(1.0, sum(2.5 if pin_count.get(d, 2) >= 14 else (1.5 if pin_count.get(d, 2) >= 6 else 1.0) for d in cl)) for cl in cls_list]
-        tot_w = sum(weights)
+
+        def is_mcu_part(d: str) -> bool:
+            c = comp_map.get(d)
+            return bool((c and c.role == "mcu") or pin_count.get(d, 2) >= 14)
+
+        def cluster_min_width(cl: list[str]) -> int:
+            if any(is_mcu_part(d) for d in cl):
+                return 400  # High-pin-count MCU (ESP32/STM32/RP2040) needs body + left/right stubs + outward labels
+            est = 60  # left/right internal label clearance
+            for d in cl:
+                pc = pin_count.get(d, 2)
+                if pc >= 6:
+                    est += 150
+                elif pc >= 3:
+                    est += 120
+                else:
+                    est += 85
+            return max(180, min(est, 560))
+
+        def cluster_weight(cl: list[str]) -> float:
+            if any(is_mcu_part(d) for d in cl):
+                return 4.2
+            return max(1.0, sum(1.6 if pin_count.get(d, 2) >= 6 else (1.3 if pin_count.get(d, 2) >= 3 else 0.9) for d in cl))
+
+        min_ws = [cluster_min_width(cl) for cl in cls_list]
+        tot_min = sum(min_ws)
+        if tot_min > avail and tot_min > 0:
+            scale = avail / float(tot_min)
+            min_ws = [max(130, int(round((w * scale) / 5.0) * 5)) for w in min_ws]
+            tot_min = sum(min_ws)
+        slack = max(0, avail - tot_min)
+        weights = [cluster_weight(cl) for cl in cls_list]
+        tot_w = sum(weights) or 1.0
+
         cur_x = x0
         out_slots: list[dict[str, Any]] = []
-        for idx, (cl, wt) in enumerate(zip(cls_list, weights)):
-            end_x = x1 if idx == len(cls_list) - 1 else int(round((cur_x + avail * (wt / tot_w)) / 5.0) * 5)
-            end_x = max(cur_x + 140, min(end_x, x1 - 140 * (len(cls_list) - 1 - idx) - gutter * (len(cls_list) - 1 - idx)))
+        for idx, (cl, mw, wt) in enumerate(zip(cls_list, min_ws, weights)):
+            if idx == len(cls_list) - 1:
+                end_x = x1
+            else:
+                raw_w = mw + slack * (wt / tot_w)
+                rem_min = sum(min_ws[idx + 1 :]) + gutter * (len(cls_list) - 1 - idx)
+                end_x = min(cur_x + int(round(raw_w / 5.0) * 5), x1 - rem_min)
+                end_x = max(cur_x + mw, int(round(end_x / 5.0) * 5))
             out_slots.append(
                 {
                     "title": _infer_cluster_title_py(cl, ir),
@@ -2341,15 +2417,23 @@ def plan_relayout_from_ir(ir: HardwareIR) -> dict[str, Any]:
 
     top_slots = pack_horizontal(top_cls, 470, 790)
     bot_slots = pack_horizontal(bot_cls, 205, 425)
-    # Cross-row column flush snap when counts match
+    # Cross-row column flush snap when counts match and every bottom slot stays wide enough
     if len(top_slots) == len(bot_slots) and top_slots:
-        for ts, bs in zip(top_slots, bot_slots):
-            bs["targetBox"]["minX"] = ts["targetBox"]["minX"]
-            bs["targetBox"]["maxX"] = ts["targetBox"]["maxX"]
+        if all((ts["targetBox"]["maxX"] - ts["targetBox"]["minX"]) >= 200 for ts in top_slots):
+            for ts, bs in zip(top_slots, bot_slots):
+                bs["targetBox"]["minX"] = ts["targetBox"]["minX"]
+                bs["targetBox"]["maxX"] = ts["targetBox"]["maxX"]
+
+    part_lcsc: dict[str, str] = {}
+    for d, comp in comp_map.items():
+        sp = str(comp.properties.get("Supplier Part") or comp.properties.get("LCSC") or "").strip()
+        if sp:
+            part_lcsc[d] = sp
 
     return {
         "modules": top_slots + bot_slots,
         "pinNets": pin_nets,
+        "partLcsc": part_lcsc,
     }
 
 
@@ -2399,21 +2483,25 @@ const snap10 = (v) => Math.round(Number(v) / (DRAFTING.gridStep || 10)) * (DRAFT
 
 async function exportPngB64(name) {
   try {
-    const blob = await Promise.race([
-      eda.sch_ManufactureData.getPngFile(name, 1),
-      new Promise((resolve) => setTimeout(() => resolve(null), 20000)),
+    return await Promise.race([
+      (async () => {
+        const blob = await eda.sch_ManufactureData.getPngFile(name, 1);
+        if (!blob) return '';
+        return await new Promise((resolve) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(String(reader.result || '').split(',')[1] || '');
+          reader.onerror = () => resolve('');
+          reader.onabort = () => resolve('');
+          reader.readAsDataURL(blob);
+        });
+      })(),
+      new Promise((resolve) => setTimeout(() => resolve(''), 15000)),
     ]);
-    if (!blob) return '';
-    return await new Promise((resolve) => {
-      const reader = new FileReader();
-      reader.onload = () => resolve(String(reader.result).split(',')[1] || '');
-      reader.readAsDataURL(blob);
-    });
   } catch (e) { return ''; }
 }
 
 const beforeDrc = await eda.sch_Drc.check(true, false, true);
-const beforePngB64 = await exportPngB64('pinsync_relayout_before');
+const beforePngB64 = ''; // Skip pre-relayout PNG export so relayout finishes fast without double-blocking getPngFile
 
 // 1. Clear old graphical frames, titles, wires, netflags, and standalone NetLabels (preserve all LCSC parts!)
 const oldRects = (await eda.sch_PrimitiveRectangle.getAll()) || [];
@@ -2446,38 +2534,75 @@ for (const f of oldFlags) {
   await eda.sch_SourcePrimitiveComponent.removeNetFlag({ ...identity, primitiveId: f.getState_PrimitiveId() });
 }
 
-// 2. Reposition each part neatly inside its allocated two-row A4 slot using canvas modify()
-// IMPORTANT: Use `sch_PrimitiveComponent.modify(id, { x, y, rotation })` rather than `sch_SourcePrimitiveComponent.update`
-// so JLCEDA Pro v4.1.148 preserves Device/Footprint/Library bindings (0 MISSDEVICE / MISSFOOTPRINT DRC).
+// 2. Reposition each part neatly inside its allocated two-row A4 slot.
+// Prefer 100% Source API (remove + re-add via LCSC Supplier Part) so JLCEDA Pro v4.1.148
+// keeps Device/Footprint/Library bindings intact and avoids beta canvas `modify()` cmdKey errors;
+// fall back to canvas `modify()` only for custom parts without an LCSC Supplier Part.
 const partByDes = new Map();
+const partRotByDes = new Map();
 for (const p of parts) {
-  partByDes.set(String(p.getState_Designator() || ''), p);
+  const des = String(p.getState_Designator() || '');
+  partByDes.set(des, p);
+  partRotByDes.set(des, typeof p.getState_Rotation === 'function' ? Number(p.getState_Rotation() || 0) : 0);
 }
+const devCache = {};
+async function getDevByLcsc(lcscId) {
+  if (!devCache[lcscId]) {
+    const res = await eda.lib_Device.getByLcscIds(lcscId);
+    const d = Array.isArray(res) ? res[0] : res;
+    if (d && d.libraryUuid && d.name) devCache[lcscId] = d;
+  }
+  return devCache[lcscId] || null;
+}
+const partIdByDes = new Map();
 for (const mod of RELAYOUT_PLAN.modules) {
   const tb = mod.targetBox;
   const validDes = (mod.designators || []).filter(d => partByDes.has(d));
   const count = validDes.length;
   if (count === 0) continue;
-  const cols = Math.min(count, Math.max(1, Math.floor((tb.maxX - tb.minX - 75) / 100)));
+  // Reserve generous left (45u) and right (95u) margins inside each slot so rightward NetLabels
+  // (e.g. STATUS_LED / ESP_EN) never push dashed module borders into neighbor frames or A4 red border (X=1150).
+  const isSoloMcu = count === 1 && /^U\d+$/i.test(validDes[0]);
+  const leftPad = isSoloMcu ? 30 : 45;
+  const rightPad = isSoloMcu ? 30 : 95;
+  const usableW = Math.max(60, (tb.maxX - tb.minX) - leftPad - rightPad);
+  const cols = Math.min(count, Math.max(1, Math.floor(usableW / 95)));
   const rows = Math.ceil(count / cols);
-  const cellW = (tb.maxX - tb.minX - 75) / cols;
+  const cellW = usableW / cols;
   const cellH = (tb.maxY - tb.minY - 50) / rows;
   for (let i = 0; i < count; i += 1) {
     const des = validDes[i];
     const p = partByDes.get(des);
+    const oldId = p.getState_PrimitiveId();
     const col = i % cols;
     const row = Math.floor(i / cols);
-    const tx = snap10(tb.minX + 30 + cellW * (col + 0.5));
+    const tx = isSoloMcu
+      ? snap10((tb.minX + tb.maxX) / 2 + 10)
+      : snap10(tb.minX + leftPad + cellW * (col + 0.5));
     const ty = snap10(tb.maxY - 25 - cellH * (row + 0.5));
-    const rot = typeof p.getState_Rotation === 'function' ? Number(p.getState_Rotation() || 0) : 0;
-    await eda.sch_PrimitiveComponent.modify(p.getState_PrimitiveId(), {
-      x: tx,
-      y: ty,
-      rotation: rot,
-    });
+    const rot = partRotByDes.get(des) || 0;
+    const lcscId = (RELAYOUT_PLAN.partLcsc && RELAYOUT_PLAN.partLcsc[des]) || '';
+    const dev = lcscId ? await getDevByLcsc(lcscId) : null;
+    if (dev) {
+      await eda.sch_SourcePrimitiveComponent.remove({ ...identity, primitiveId: oldId });
+      const added = await eda.sch_SourcePrimitiveComponent.add({
+        ...identity,
+        libraryUuid: dev.libraryUuid,
+        name: dev.name,
+        x: tx,
+        y: ty,
+        designator: des,
+        rotation: rot,
+        mirror: false,
+      });
+      if (!added.ok) throw new Error('relayout addPart ' + des + ' failed: ' + added.error.message);
+      partIdByDes.set(des, added.value.primitiveId);
+    } else {
+      await eda.sch_PrimitiveComponent.modify(oldId, { x: tx, y: ty, rotation: rot });
+      partIdByDes.set(des, oldId);
+    }
   }
 }
-await eda.sch_Document.save();
 await eda.sch_Document.waitForAllDocsConsistent({ timeoutMs: 12000 });
 
 // 3. Reconnect every pin cleanly to its exact original net from RELAYOUT_PLAN.pinNets
@@ -2505,8 +2630,7 @@ async function addF(type, net, x, y) {
   if (!r.ok) throw new Error('addF failed: ' + r.error.message);
 }
 
-for (const [des, p] of partByDes.entries()) {
-  const pid = p.getState_PrimitiveId();
+for (const [des, pid] of partIdByDes.entries()) {
   const gRes = await eda.sch_SourcePin.getGeometry({ ...identity, primitiveId: pid });
   if (!gRes.ok || !Array.isArray(gRes.value)) continue;
   const pNets = RELAYOUT_PLAN.pinNets[des] || {};
@@ -2514,7 +2638,9 @@ for (const [des, p] of partByDes.entries()) {
     const net = pNets[String(pin.pinNumber)] || '';
     const sx = snap5(pin.x), sy = snap5(pin.y);
     if (!net) {
-      await eda.sch_SourcePin.setNoConnect({ ...identity, primitiveId: pid, pinId: pin.pinId, noConnect: true });
+      if (pin.noConnect !== true) {
+        await eda.sch_SourcePin.setNoConnect({ ...identity, primitiveId: pid, pinId: pin.pinId, noConnect: true });
+      }
       continue;
     }
     if (pin.side === 'top' && isPowerNet(net)) {

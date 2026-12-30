@@ -172,11 +172,13 @@ class TestAdvancedCapabilities(unittest.TestCase):
             self.assertGreaterEqual(tb["minY"], 205)
             self.assertGreaterEqual(tb["minX"], 45)
             self.assertLessEqual(tb["maxX"], 1135)
-        # Script embeds RELAYOUT_PLAN and calls both attribute clearance and modular framing
+        # Script embeds RELAYOUT_PLAN and calls both attribute clearance and modular framing + A4 boundary guard
         js = generate_relayout_lceda_script(ir555, page_name="Page1")
         self.assertIn("RELAYOUT_PLAN", js)
         self.assertIn("repositionCollidingComponentAttributes", js)
         self.assertIn("drawModularCircuitFrames", js)
+        self.assertIn("a4SafeMaxX", js)
+        self.assertIn("sch_PrimitiveComponent.modify", js)
 
     def test_cli_accepts_mcp_page_and_relayout_flags(self) -> None:
         parser = build_parser()
