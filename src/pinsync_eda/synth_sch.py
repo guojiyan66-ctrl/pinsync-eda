@@ -1015,7 +1015,10 @@ const drc = await eda.sch_Drc.check(true, false, true);
 
 let pngB64 = '';
 try {{
-  const blob = await eda.sch_ManufactureData.getPngFile('pinsync_synth_preview', 2);
+  const blob = await Promise.race([
+    eda.sch_ManufactureData.getPngFile('pinsync_synth_preview', 2),
+    new Promise((resolve) => setTimeout(() => resolve(null), 15000)),
+  ]);
   if (blob) {{
     pngB64 = await new Promise((resolve) => {{
       const reader = new FileReader();

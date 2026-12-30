@@ -475,7 +475,10 @@ function rectIntersects(a, b) {
 
 async function exportPngB64(name) {
   try {
-    const blob = await eda.sch_ManufactureData.getPngFile(name, 2);
+    const blob = await Promise.race([
+      eda.sch_ManufactureData.getPngFile(name, 2),
+      new Promise((resolve) => setTimeout(() => resolve(null), 15000)),
+    ]);
     if (!blob) return '';
     return await new Promise((resolve) => {
       const reader = new FileReader();
@@ -645,18 +648,115 @@ function textPosForTip(tipX, tipY, alignMode) {
 }
 
 function labelBox(tipX, tipY, net, alignMode = RIGHT_ALIGN) {
-  const w = Math.max(24, String(net || '').length * 7.2 + 4);
+  const w = Math.max(22, String(net || '').length * 6.4 + 2);
   const { textX, textY } = textPosForTip(tipX, tipY, alignMode);
   if (alignMode === 7 || alignMode === 8 || alignMode === 9) {
-    // Outward leftward (RIGHT_MIDDLE) shifted left by ANCHOR_GAP: text sits strictly left of gray dot (height 7 < 10-grid IC pitch)
-    return { minX: textX - w, minY: textY - 3.5, maxX: textX, maxY: textY + 3.5 };
+    // Outward leftward (RIGHT_MIDDLE) shifted left by ANCHOR_GAP: text sits strictly left of gray dot
+    return { minX: textX - w, minY: textY - 3.2, maxX: textX, maxY: textY + 3.2 };
   }
   if (alignMode === 2) {
     // Outward rightward (LEFT_MIDDLE) shifted right by ANCHOR_GAP: text sits strictly right of gray dot
-    return { minX: textX, minY: textY - 3.5, maxX: textX + w, maxY: textY + 3.5 };
+    return { minX: textX, minY: textY - 3.2, maxX: textX + w, maxY: textY + 3.2 };
   }
   // Legacy LEFT_BOTTOM fallback
   return { minX: textX, minY: textY + 1.5, maxX: textX + w, maxY: textY + 7.5 };
+}
+
+function segsFromPolyline(pts) {
+  const segs = [];
+  for (let i = 0; i + 1 < pts.length; i += 1) {
+    if (!samePt(pts[i], pts[i + 1], 0.5)) {
+      segs.push([pts[i], pts[i + 1]]);
+    }
+  }
+  return segs;
+}
+
+function countWireCrossings(candSegs, ignoreWireId, pin) {
+  let penalty = 0;
+  for (let si = 0; si < candSegs.length; si += 1) {
+    const [a, b] = candSegs[si];
+    const aVert = Math.abs(a[0] - b[0]) < 0.5;
+    const ab = segBox(a, b, 0.5, 0.5);
+
+    // 1. Check against all other wires on the sheet
+    for (const [wid, segs] of wireSegMap.entries()) {
+      if (ignoreWireId && wid === ignoreWireId) continue;
+      for (const [c, d] of segs) {
+        const cb = segBox(c, d, 0.5, 0.5);
+        if (!rectIntersects(ab, cb)) continue;
+        const cVert = Math.abs(c[0] - d[0]) < 0.5;
+        if (aVert === cVert) {
+          // Collinear overlap would short two nets — strictly forbidden
+          penalty += 100;
+        } else {
+          // Orthogonal wire crossing — strongly avoided unless impossible
+          penalty += 1;
+        }
+      }
+    }
+
+    // 2. Check against component bodies (skip own parent on the first segment leaving the pin)
+    for (const box of compBoxes) {
+      if (si === 0 && pin && box.designator === pin.designator) continue;
+      if (rectIntersects(ab, box)) penalty += 50;
+    }
+
+    // 3. Check against other pins (prevents wire running through neighboring pins or NC marks)
+    const pinHitBox = segBox(a, b, 2, 2);
+    for (const p of allPins) {
+      if (pin && p.compId === pin.compId && p.pinId === pin.pinId) continue;
+      if (p.x >= pinHitBox.minX && p.x <= pinHitBox.maxX && p.y >= pinHitBox.minY && p.y <= pinHitBox.maxY) {
+        penalty += 20;
+      }
+    }
+
+    // 4. Never allow a wire segment to slice through an already-placed or existing NetLabel text box
+    for (const occ of occupiedBoxes) {
+      if (occ.designator) continue; // component boxes already checked in step 2
+      if (rectIntersects(ab, occ)) penalty += 50;
+    }
+    for (const otherLbl of netLabels) {
+      if (ignoreWireId && labelOwnerWire.get(otherLbl.id) === ignoreWireId) continue;
+      const tipV = labelTipMap.get(otherLbl.id);
+      const tx = tipV ? tipV[0] : otherLbl.x;
+      const ty = tipV ? tipV[1] : otherLbl.y;
+      const ob = labelBox(tx, ty, otherLbl.net, otherLbl.align || RIGHT_ALIGN);
+      if (rectIntersects(ab, ob)) penalty += 50;
+    }
+  }
+  return penalty;
+}
+
+function polylineLength(pts) {
+  let total = 0;
+  for (let i = 0; i + 1 < pts.length; i += 1) {
+    total += Math.hypot(pts[i + 1][0] - pts[i][0], pts[i + 1][1] - pts[i][1]);
+  }
+  return total;
+}
+
+function pickBestRoute(candidates, ignoreWireId, pin, net, preferredStubLen) {
+  let best = null;
+  for (const cand of candidates) {
+    const b = labelBox(cand.lx, cand.ly, net, cand.align);
+    if (b.minX < 30 || !boxFree(b, null, ignoreWireId)) continue;
+    const segs = segsFromPolyline(cand.line);
+    const crossings = DRAFTING.avoidWireCrossings ? countWireCrossings(segs, ignoreWireId, pin) : 0;
+    if (crossings >= 50) continue; // never short collinear wires or slice through component bodies
+    const bentRank = cand.isBent ? 1 : 0;
+    const len = polylineLength(cand.line);
+    const lenCost = cand.isBent ? len : Math.abs(len - preferredStubLen);
+    if (
+      !best ||
+      crossings < best.crossings ||
+      (crossings === best.crossings && bentRank < best.bentRank) ||
+      (crossings === best.crossings && bentRank === best.bentRank && lenCost < best.lenCost)
+    ) {
+      best = { ...cand, crossings, bentRank, lenCost };
+    }
+  }
+  return best;
 }
 
 function boxFree(box, ignoreDesignator, ignoreWireId) {
@@ -730,6 +830,28 @@ let labelsEscaped = 0;
 const handledLabelIds = new Set();
 const desiredNetLabelAligns = [];
 
+// Pre-index each NetLabel -> owning wireId & wire tip vertex so wire-crossing checks are order-independent
+const labelOwnerWire = new Map();
+const labelTipMap = new Map();
+for (const w of wires) {
+  for (const l of netLabels) {
+    if (labelOwnerWire.has(l.id)) continue;
+    let bestPt = null;
+    let bestD = Infinity;
+    for (const pt of w.pts) {
+      const d = Math.hypot(pt[0] - l.x, pt[1] - l.y);
+      if (d <= LABEL_MATCH_TOL && d < bestD) {
+        bestD = d;
+        bestPt = pt;
+      }
+    }
+    if (bestPt) {
+      labelOwnerWire.set(l.id, w.id);
+      labelTipMap.set(l.id, bestPt);
+    }
+  }
+}
+
 function findLabelTipVertex(pts, lbl) {
   let best = null;
   let bestD = Infinity;
@@ -797,7 +919,7 @@ for (const w of wires) {
     const curExpectedAlign = inferOutwardAlign(w.pts, lbl);
     const expectedText = textPosForTip(tipX, tipY, curExpectedAlign);
 
-    // Check if this stub is already clean (wire tip 5-grid aligned, clears pin/body, and does NOT overlap ANY other wire)
+    // Check if this stub is already clean (wire tip 5-grid aligned, clears pin/body, 0 wire crossings, and does NOT overlap ANY other wire)
     const alreadyCleanLeft = DRAFTING.outwardNetLabelAlignment
       ? (pin.side === 'left' && (sx - tipX) >= 15 && (sx - tipX) <= 35 && Math.abs(sy - tipY) <= 1 && curExpectedAlign === LEFT_ALIGN)
       : (pin.side === 'left' && Math.abs(sx - tipX) >= wNeed - 1 && Math.abs(sy - tipY) <= 1);
@@ -805,9 +927,10 @@ for (const w of wires) {
     const alreadyCleanMulti = w.pts.length > 2 && Math.abs(tipX - snap5(tipX)) <= 0.1 && Math.abs(tipY - snap5(tipY)) <= 0.1;
     const curBox = labelBox(tipX, tipY, net, curExpectedAlign);
     const tipOnGrid = Math.abs(tipX - snap5(tipX)) <= 0.1 && Math.abs(tipY - snap5(tipY)) <= 0.1;
+    const curCrossings = DRAFTING.avoidWireCrossings ? countWireCrossings(wireSegMap.get(w.id) || [], w.id, pin) : 0;
     const midX = (sx + tipX) / 2, midY = (sy + tipY) / 2;
     const hasExtraMidAttr = netLabels.some(other => other.id !== lbl.id && other.net === net && samePt([other.x, other.y], [midX, midY], 12));
-    if (!hasExtraMidAttr && tipOnGrid && (alreadyCleanLeft || alreadyCleanRight || alreadyCleanMulti) && curBox.minX >= 25 && boxFree(curBox, null, w.id)) {
+    if (!hasExtraMidAttr && tipOnGrid && curCrossings === 0 && (alreadyCleanLeft || alreadyCleanRight || alreadyCleanMulti) && curBox.minX >= 25 && boxFree(curBox, null, w.id)) {
       occupiedBoxes.push(curBox);
       if (
         lbl.align !== curExpectedAlign ||
@@ -827,141 +950,96 @@ for (const w of wires) {
     }
 
     let newLine = null;
-    let newLx = snap5(lbl.x);
-    let newLy = snap5(lbl.y);
+    let newLx = snap5(tipX);
+    let newLy = snap5(tipY);
     let chosenAlign = RIGHT_ALIGN;
     let escaped = false;
 
     if (pin.side === 'left') {
       const primaryLen = DRAFTING.outwardNetLabelAlignment ? LEFT_STUB : wNeed;
-      const candX = sx - primaryLen;
-      const candBox = labelBox(candX, sy, net, LEFT_ALIGN);
-      if (candBox.minX >= 30 && boxFree(candBox, null, w.id)) {
-        newLine = [[sx, sy], [candX, sy]];
-        newLx = candX;
-        newLy = sy;
-        chosenAlign = LEFT_ALIGN;
-      } else if (DRAFTING.outwardNetLabelAlignment && labelBox(sx - 20, sy, net, LEFT_ALIGN).minX >= 30 && boxFree(labelBox(sx - 20, sy, net, LEFT_ALIGN), null, w.id)) {
-        newLine = [[sx, sy], [sx - 20, sy]];
-        newLx = sx - 20;
-        newLy = sy;
-        chosenAlign = LEFT_ALIGN;
+      const cands = [];
+      for (const stub of [primaryLen, 25, 20, 15]) {
+        cands.push({ line: [[sx, sy], [sx - stub, sy]], lx: sx - stub, ly: sy, align: LEFT_ALIGN, isBent: false });
+      }
+      for (const ex of [15, 20, 25, 30, 10]) {
+        for (const dy of [20, -20, 25, -25, 30, -30, 35, -35, 40, -40, 50, -50]) {
+          const x0 = sx - ex;
+          const ly = sy + dy;
+          cands.push({ line: [[sx, sy], [x0, sy], [x0, ly], [x0 + 15, ly]], lx: x0 + 15, ly, align: RIGHT_ALIGN, isBent: true });
+          cands.push({ line: [[sx, sy], [x0, sy], [x0, ly], [x0 - 15, ly]], lx: x0 - 15, ly, align: LEFT_ALIGN, isBent: true });
+        }
+      }
+      const picked = pickBestRoute(cands, w.id, pin, net, primaryLen);
+      if (picked) {
+        newLine = picked.line;
+        newLx = picked.lx;
+        newLy = picked.ly;
+        chosenAlign = picked.align;
+        escaped = picked.isBent;
       } else {
-        // Collision detected to the left of this pin (component, border, or wire): escape via L-bend up/down!
-        const escapes = [
-          { dy: 30, dx: 20, align: RIGHT_ALIGN },
-          { dy: -30, dx: 20, align: RIGHT_ALIGN },
-          { dy: 40, dx: 20, align: RIGHT_ALIGN },
-          { dy: -40, dx: 20, align: RIGHT_ALIGN },
-          { dy: 50, dx: 20, align: RIGHT_ALIGN },
-          { dy: -50, dx: 20, align: RIGHT_ALIGN },
-          { dy: 25, dx: -15, align: LEFT_ALIGN },
-          { dy: -25, dx: -15, align: LEFT_ALIGN },
-        ];
-        for (const esc of escapes) {
-          const lx = sx - 15 + esc.dx;
-          const ly = sy + esc.dy;
-          const b = labelBox(lx, ly, net, esc.align);
-          if (b.minX >= 30 && boxFree(b, null, w.id)) {
-            newLine = [[sx, sy], [sx - 15, sy], [sx - 15, ly], [lx, ly]];
-            newLx = lx;
-            newLy = ly;
-            chosenAlign = esc.align;
-            escaped = true;
-            break;
-          }
-        }
-        if (!newLine) {
-          newLine = [[sx, sy], [candX, sy]];
-          newLx = candX;
-          newLy = sy;
-          chosenAlign = LEFT_ALIGN;
-        }
+        newLine = [[sx, sy], [sx - primaryLen, sy]];
+        newLx = sx - primaryLen;
+        newLy = sy;
+        chosenAlign = LEFT_ALIGN;
       }
     } else if (pin.side === 'right') {
-      const candX = sx + RIGHT_STUB;
-      const candBox = labelBox(candX, sy, net, RIGHT_ALIGN);
-      if (boxFree(candBox, null, w.id)) {
-        newLine = [[sx, sy], [candX, sy]];
-        newLx = candX;
+      const cands = [];
+      for (const stub of [RIGHT_STUB, 25, 20, 15]) {
+        cands.push({ line: [[sx, sy], [sx + stub, sy]], lx: sx + stub, ly: sy, align: RIGHT_ALIGN, isBent: false });
+      }
+      for (const ex of [10, 15, 20, 25, 30, 35]) {
+        for (const dy of [15, -15, 20, -20, 25, -25, 30, -30, 35, -35, 40, -40, 45, -45, 55, -55]) {
+          const x0 = sx + ex;
+          const ly = sy + dy;
+          cands.push({ line: [[sx, sy], [x0, sy], [x0, ly], [x0 + 10, ly]], lx: x0 + 10, ly, align: RIGHT_ALIGN, isBent: true });
+          cands.push({ line: [[sx, sy], [x0, sy], [x0, ly], [x0 + 15, ly]], lx: x0 + 15, ly, align: RIGHT_ALIGN, isBent: true });
+          cands.push({ line: [[sx, sy], [x0, sy], [x0, ly], [x0 - 15, ly]], lx: x0 - 15, ly, align: LEFT_ALIGN, isBent: true });
+        }
+      }
+      const picked = pickBestRoute(cands, w.id, pin, net, RIGHT_STUB);
+      if (picked) {
+        newLine = picked.line;
+        newLx = picked.lx;
+        newLy = picked.ly;
+        chosenAlign = picked.align;
+        escaped = picked.isBent;
+      } else {
+        newLine = [[sx, sy], [sx + RIGHT_STUB, sy]];
+        newLx = sx + RIGHT_STUB;
         newLy = sy;
         chosenAlign = RIGHT_ALIGN;
-      } else {
-        // Try shorter stub or escape up/down/left clear of adjacent components & vertical wires (e.g. R6 next to C4)
-        const escapes = [
-          { x0: sx + 20, dy: 0, lx: sx + 20, align: RIGHT_ALIGN },
-          { x0: sx + 10, dy: 25, lx: sx + 20, align: RIGHT_ALIGN },
-          { x0: sx + 10, dy: -25, lx: sx + 20, align: RIGHT_ALIGN },
-          { x0: sx + 10, dy: 35, lx: sx + 15, align: RIGHT_ALIGN },
-          { x0: sx + 10, dy: -35, lx: sx + 15, align: RIGHT_ALIGN },
-          { x0: sx + 10, dy: 45, lx: sx + 15, align: RIGHT_ALIGN },
-          { x0: sx + 10, dy: -45, lx: sx + 15, align: RIGHT_ALIGN },
-          { x0: sx + 10, dy: 55, lx: sx + 15, align: RIGHT_ALIGN },
-          { x0: sx + 10, dy: 35, lx: sx - 10, align: LEFT_ALIGN },
-          { x0: sx + 10, dy: -35, lx: sx - 10, align: LEFT_ALIGN },
-        ];
-        for (const esc of escapes) {
-          const ly = sy + esc.dy;
-          const b = labelBox(esc.lx, ly, net, esc.align);
-          if (b.minX >= 30 && boxFree(b, null, w.id)) {
-            newLine = esc.dy === 0
-              ? [[sx, sy], [esc.lx, sy]]
-              : [[sx, sy], [esc.x0, sy], [esc.x0, ly], [esc.lx, ly]];
-            newLx = esc.lx;
-            newLy = ly;
-            chosenAlign = esc.align;
-            escaped = esc.dy !== 0;
-            break;
-          }
-        }
-        if (!newLine) {
-          newLine = [[sx, sy], [candX, sy]];
-          newLx = candX;
-          newLy = sy;
-          chosenAlign = RIGHT_ALIGN;
-        }
       }
     } else if (pin.side === 'top') {
-      const cands = [
-        { dy: 20, dx: 15, align: RIGHT_ALIGN },
-        { dy: 30, dx: 15, align: RIGHT_ALIGN },
-        { dy: 20, dx: -15, align: LEFT_ALIGN },
-      ];
-      for (const c of cands) {
-        const lx = sx + c.dx, ly = sy + c.dy;
-        const b = labelBox(lx, ly, net, c.align);
-        if (b.minX >= 30 && boxFree(b, null, w.id)) {
-          newLine = [[sx, sy], [sx, ly], [lx, ly]];
-          newLx = lx;
-          newLy = ly;
-          chosenAlign = c.align;
-          break;
-        }
+      const cands = [];
+      for (const dy of [20, 25, 30, 35]) {
+        cands.push({ line: [[sx, sy], [sx, sy + dy], [sx + 15, sy + dy]], lx: sx + 15, ly: sy + dy, align: RIGHT_ALIGN, isBent: true });
+        cands.push({ line: [[sx, sy], [sx, sy + dy], [sx - 15, sy + dy]], lx: sx - 15, ly: sy + dy, align: LEFT_ALIGN, isBent: true });
       }
-      if (!newLine) {
+      const picked = pickBestRoute(cands, w.id, pin, net, 35);
+      if (picked) {
+        newLine = picked.line;
+        newLx = picked.lx;
+        newLy = picked.ly;
+        chosenAlign = picked.align;
+      } else {
         newLine = [[sx, sy], [sx, sy + 20], [sx + 15, sy + 20]];
         newLx = sx + 15;
         newLy = sy + 20;
         chosenAlign = RIGHT_ALIGN;
       }
     } else {
-      const cands = [
-        { dy: -20, dx: 15, align: RIGHT_ALIGN },
-        { dy: -30, dx: 15, align: RIGHT_ALIGN },
-        { dy: -20, dx: -15, align: LEFT_ALIGN },
-      ];
-      for (const c of cands) {
-        const lx = sx + c.dx, ly = sy + c.dy;
-        const b = labelBox(lx, ly, net, c.align);
-        if (b.minX >= 30 && boxFree(b, null, w.id)) {
-          newLine = [[sx, sy], [sx, ly], [lx, ly]];
-          newLx = lx;
-          newLy = ly;
-          chosenAlign = c.align;
-          break;
-        }
+      const cands = [];
+      for (const dy of [-20, -25, -30, -35]) {
+        cands.push({ line: [[sx, sy], [sx, sy + dy], [sx + 15, sy + dy]], lx: sx + 15, ly: sy + dy, align: RIGHT_ALIGN, isBent: true });
+        cands.push({ line: [[sx, sy], [sx, sy + dy], [sx - 15, sy + dy]], lx: sx - 15, ly: sy + dy, align: LEFT_ALIGN, isBent: true });
       }
-      if (!newLine) {
+      const picked = pickBestRoute(cands, w.id, pin, net, 35);
+      if (picked) {
+        newLine = picked.line;
+        newLx = picked.lx;
+        newLy = picked.ly;
+        chosenAlign = picked.align;
+      } else {
         newLine = [[sx, sy], [sx, sy - 20], [sx + 15, sy - 20]];
         newLx = sx + 15;
         newLy = sy - 20;
@@ -971,6 +1049,8 @@ for (const w of wires) {
 
     occupiedBoxes.push(labelBox(newLx, newLy, net, chosenAlign));
     setWireSegs(w.id, newLine);
+    labelTipMap.set(lbl.id, [newLx, newLy]);
+    lbl.align = chosenAlign;
     const tp = textPosForTip(newLx, newLy, chosenAlign);
     desiredNetLabelAligns.push({
       tipX: newLx,

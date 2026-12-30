@@ -125,6 +125,7 @@ class TestDynamicDraftingInjection(unittest.TestCase):
         self.assertEqual(params["netLabelAnchorGap"], 4)
         self.assertEqual(params["leftStubLength"], 30)
         self.assertTrue(params["forbidTextWireOverlap"])
+        self.assertTrue(params["avoidWireCrossings"])
         self.assertTrue(params["repositionCollidingComponentAttributes"])
         self.assertEqual(params["wireClearanceMargin"], 3)
         self.assertEqual(params["powerFlagLabelOffset"], 15)

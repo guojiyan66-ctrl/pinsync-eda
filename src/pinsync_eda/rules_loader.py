@@ -218,6 +218,7 @@ def get_drafting_params(
         "rightStubLength": int(clearance.get("right_stub_length", 30)),
         "rightComponentMinGap": int(clearance.get("right_component_min_gap", 40)),
         "forbidTextWireOverlap": bool(wire_attr.get("forbid_text_wire_overlap", True)),
+        "avoidWireCrossings": bool(wire_attr.get("avoid_wire_crossings", True)),
         "repositionCollidingComponentAttributes": bool(
             wire_attr.get("reposition_colliding_component_attributes", True)
         ),
