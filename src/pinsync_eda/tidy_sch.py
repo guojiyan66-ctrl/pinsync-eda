@@ -42,6 +42,7 @@ class TidyReport:
     wires_cleaned: int = 0
     stubs_resized: int = 0
     labels_escaped: int = 0
+    labels_aligned: int = 0
     attrs_repositioned: int = 0
     repositioned_attrs: list[dict[str, Any]] = field(default_factory=list)
     electrical_equivalence_verified: bool = False
@@ -227,7 +228,17 @@ async function repositionCollidingComponentAttributes() {
       }
     } else if (key.toLowerCase() === 'name' && val && !val.startsWith('={') && Number.isFinite(ax) && Number.isFinite(ay)) {
       const lw = Math.max(24, val.length * charW + 4);
-      netLabelBoxes.push({ minX: ax - 1, minY: ay, maxX: ax + lw, maxY: ay + textH });
+      const am = typeof a.getState_AlignMode === 'function' ? Number(a.getState_AlignMode() || 3) : 3;
+      if (am === 7 || am === 8 || am === 9) {
+        // Right-aligned NetLabel grows leftward from anchor (ax, ay)
+        netLabelBoxes.push({ minX: ax - lw, minY: ay - 4, maxX: ax, maxY: ay + 5 });
+      } else if (am === 4 || am === 5 || am === 6) {
+        netLabelBoxes.push({ minX: ax - lw / 2, minY: ay - 4, maxX: ax + lw / 2, maxY: ay + 5 });
+      } else if (am === 2) {
+        netLabelBoxes.push({ minX: ax, minY: ay - 4, maxX: ax + lw, maxY: ay + 5 });
+      } else {
+        netLabelBoxes.push({ minX: ax - 1, minY: ay, maxX: ax + lw, maxY: ay + textH });
+      }
     }
   }
 
@@ -548,8 +559,9 @@ for (const a of attrs) {
   const val = String(a.getState_Value() || '');
   const ax = Number(a.getState_X());
   const ay = Number(a.getState_Y());
+  const align = typeof a.getState_AlignMode === 'function' ? Number(a.getState_AlignMode() || 3) : 3;
   if (key.toLowerCase() === 'name' && val && !val.startsWith('={') && Number.isFinite(ax) && Number.isFinite(ay)) {
-    netLabels.push({ id: a.getState_PrimitiveId(), net: val, x: ax, y: ay });
+    netLabels.push({ id: a.getState_PrimitiveId(), net: val, x: ax, y: ay, align });
   }
 }
 
@@ -612,9 +624,22 @@ const flagObsBoxes = flagPts.map(f => {
   return { minX: f.x - fw / 2, minY: f.y - 12, maxX: f.x + fw / 2, maxY: f.y + 16 };
 });
 
-function labelBox(x, y, net) {
-  const w = Math.max(30, String(net || '').length * 7.2 + 4);
-  // Keep glyph box strictly above baseline (y + 1.5 .. y + 7.5) so host horizontal wire & adjacent 10-grid IC wires don't falsely collide
+const LEFT_ALIGN = DRAFTING.outwardNetLabelAlignment ? Number(DRAFTING.leftNetLabelAlignMode || 8) : 3;
+const RIGHT_ALIGN = DRAFTING.outwardNetLabelAlignment ? Number(DRAFTING.rightNetLabelAlignMode || 2) : 3;
+const LEFT_STUB = Number(DRAFTING.leftStubLength || 30);
+const RIGHT_STUB = Number(DRAFTING.rightStubLength || 30);
+
+function labelBox(x, y, net, alignMode = RIGHT_ALIGN) {
+  const w = Math.max(24, String(net || '').length * 7.2 + 4);
+  if (alignMode === 7 || alignMode === 8 || alignMode === 9) {
+    // Outward leftward (RIGHT_MIDDLE): text sits strictly left of anchor (x) and centered on y (height 7 < 10-grid IC pitch)
+    return { minX: x - w, minY: y - 3.5, maxX: x - 1, maxY: y + 3.5 };
+  }
+  if (alignMode === 2) {
+    // Outward rightward (LEFT_MIDDLE): text sits strictly right of anchor (x) and centered on y
+    return { minX: x + 1, minY: y - 3.5, maxX: x + w, maxY: y + 3.5 };
+  }
+  // Legacy LEFT_BOTTOM fallback
   return { minX: x, minY: y + 1.5, maxX: x + w, maxY: y + 7.5 };
 }
 
@@ -687,6 +712,22 @@ let wiresCleaned = 0;
 let stubsResized = 0;
 let labelsEscaped = 0;
 const handledLabelIds = new Set();
+const desiredNetLabelAligns = [];
+
+function inferOutwardAlign(pts, lbl) {
+  if (!DRAFTING.outwardNetLabelAlignment) return 3;
+  // Find the vertex connected to (lbl.x, lbl.y) and check which direction the wire approaches from
+  for (let i = 0; i < pts.length; i += 1) {
+    if (samePt(pts[i], [lbl.x, lbl.y], 4)) {
+      const neighbor = i > 0 ? pts[i - 1] : (i + 1 < pts.length ? pts[i + 1] : null);
+      if (neighbor) {
+        if (neighbor[0] > lbl.x + 1) return LEFT_ALIGN;  // wire enters from right -> grow leftward
+        if (neighbor[0] < lbl.x - 1) return RIGHT_ALIGN; // wire enters from left  -> grow rightward
+      }
+    }
+  }
+  return RIGHT_ALIGN;
+}
 
 // First pass: handle 2-point single-pin NetLabel stubs (resize left stubs, L-bend vertical stubs, escape collisions)
 for (const w of wires) {
@@ -721,51 +762,67 @@ for (const w of wires) {
     const sy = snap5(pin.y);
     const net = lbl.net;
     const wNeed = estimateLabelWidth(net);
+    const curExpectedAlign = inferOutwardAlign(w.pts, lbl);
 
-    // Check if this stub is already clean (5-grid aligned, clears pin/body, and does NOT overlap ANY other wire)
-    const alreadyCleanLeft = pin.side === 'left' && Math.abs(sx - lbl.x) >= wNeed - 1 && Math.abs(sy - lbl.y) <= 1;
-    const alreadyCleanRight = pin.side === 'right' && (lbl.x - sx) >= 20 && (lbl.x - sx) <= 35 && Math.abs(sy - lbl.y) <= 1;
+    // Check if this stub is already clean (5-grid aligned, outward-aligned, clears pin/body, and does NOT overlap ANY other wire)
+    const alreadyCleanLeft = DRAFTING.outwardNetLabelAlignment
+      ? (pin.side === 'left' && (sx - lbl.x) >= 15 && (sx - lbl.x) <= 35 && Math.abs(sy - lbl.y) <= 1 && curExpectedAlign === LEFT_ALIGN)
+      : (pin.side === 'left' && Math.abs(sx - lbl.x) >= wNeed - 1 && Math.abs(sy - lbl.y) <= 1);
+    const alreadyCleanRight = pin.side === 'right' && (lbl.x - sx) >= 15 && (lbl.x - sx) <= 35 && Math.abs(sy - lbl.y) <= 1;
     const alreadyCleanMulti = w.pts.length > 2 && Math.abs(lbl.x - snap5(lbl.x)) <= 0.1 && Math.abs(lbl.y - snap5(lbl.y)) <= 0.1;
-    const curBox = labelBox(lbl.x, lbl.y, net);
+    const curBox = labelBox(lbl.x, lbl.y, net, curExpectedAlign);
     const onGrid = Math.abs(lbl.x - snap5(lbl.x)) <= 0.1 && Math.abs(lbl.y - snap5(lbl.y)) <= 0.1;
     const midX = (sx + lbl.x) / 2, midY = (sy + lbl.y) / 2;
     const hasExtraMidAttr = netLabels.some(other => other.id !== lbl.id && other.net === net && samePt([other.x, other.y], [midX, midY], 12));
-    if (!hasExtraMidAttr && onGrid && (alreadyCleanLeft || alreadyCleanRight || alreadyCleanMulti) && boxFree(curBox, null, w.id)) {
+    if (!hasExtraMidAttr && onGrid && (alreadyCleanLeft || alreadyCleanRight || alreadyCleanMulti) && curBox.minX >= 25 && boxFree(curBox, null, w.id)) {
       occupiedBoxes.push(curBox);
+      if (lbl.align !== curExpectedAlign) {
+        desiredNetLabelAligns.push({ x: lbl.x, y: lbl.y, net, alignMode: curExpectedAlign });
+      }
       continue;
     }
 
     let newLine = null;
     let newLx = snap5(lbl.x);
     let newLy = snap5(lbl.y);
+    let chosenAlign = RIGHT_ALIGN;
     let escaped = false;
 
     if (pin.side === 'left') {
-      const candX = sx - wNeed;
-      const candBox = labelBox(candX, sy, net);
-      if (candX >= 35 && boxFree(candBox, null, w.id)) {
+      const primaryLen = DRAFTING.outwardNetLabelAlignment ? LEFT_STUB : wNeed;
+      const candX = sx - primaryLen;
+      const candBox = labelBox(candX, sy, net, LEFT_ALIGN);
+      if (candBox.minX >= 30 && boxFree(candBox, null, w.id)) {
         newLine = [[sx, sy], [candX, sy]];
         newLx = candX;
         newLy = sy;
+        chosenAlign = LEFT_ALIGN;
+      } else if (DRAFTING.outwardNetLabelAlignment && labelBox(sx - 20, sy, net, LEFT_ALIGN).minX >= 30 && boxFree(labelBox(sx - 20, sy, net, LEFT_ALIGN), null, w.id)) {
+        newLine = [[sx, sy], [sx - 20, sy]];
+        newLx = sx - 20;
+        newLy = sy;
+        chosenAlign = LEFT_ALIGN;
       } else {
-        // Collision detected to the left of this pin (component OR wire): escape via L-bend up/down!
+        // Collision detected to the left of this pin (component, border, or wire): escape via L-bend up/down!
         const escapes = [
-          { dy: 30, dx: 20 },
-          { dy: -30, dx: 20 },
-          { dy: 40, dx: 20 },
-          { dy: -40, dx: 20 },
-          { dy: 50, dx: 20 },
-          { dy: -50, dx: 20 },
-          { dy: 20, dx: -wNeed },
+          { dy: 30, dx: 20, align: RIGHT_ALIGN },
+          { dy: -30, dx: 20, align: RIGHT_ALIGN },
+          { dy: 40, dx: 20, align: RIGHT_ALIGN },
+          { dy: -40, dx: 20, align: RIGHT_ALIGN },
+          { dy: 50, dx: 20, align: RIGHT_ALIGN },
+          { dy: -50, dx: 20, align: RIGHT_ALIGN },
+          { dy: 25, dx: -15, align: LEFT_ALIGN },
+          { dy: -25, dx: -15, align: LEFT_ALIGN },
         ];
         for (const esc of escapes) {
           const lx = sx - 15 + esc.dx;
           const ly = sy + esc.dy;
-          const b = labelBox(lx, ly, net);
-          if (lx >= 35 && boxFree(b, null, w.id)) {
+          const b = labelBox(lx, ly, net, esc.align);
+          if (b.minX >= 30 && boxFree(b, null, w.id)) {
             newLine = [[sx, sy], [sx - 15, sy], [sx - 15, ly], [lx, ly]];
             newLx = lx;
             newLy = ly;
+            chosenAlign = esc.align;
             escaped = true;
             break;
           }
@@ -774,38 +831,41 @@ for (const w of wires) {
           newLine = [[sx, sy], [candX, sy]];
           newLx = candX;
           newLy = sy;
+          chosenAlign = LEFT_ALIGN;
         }
       }
     } else if (pin.side === 'right') {
-      const candX = sx + DRAFTING.rightStubLength;
-      const candBox = labelBox(candX, sy, net);
+      const candX = sx + RIGHT_STUB;
+      const candBox = labelBox(candX, sy, net, RIGHT_ALIGN);
       if (boxFree(candBox, null, w.id)) {
         newLine = [[sx, sy], [candX, sy]];
         newLx = candX;
         newLy = sy;
+        chosenAlign = RIGHT_ALIGN;
       } else {
         // Try shorter stub or escape up/down/left clear of adjacent components & vertical wires (e.g. R6 next to C4)
         const escapes = [
-          { x0: sx + 20, dy: 0, lx: sx + 20 },
-          { x0: sx + 10, dy: 25, lx: sx + 20 },
-          { x0: sx + 10, dy: -25, lx: sx + 20 },
-          { x0: sx + 10, dy: 35, lx: sx + 15 },
-          { x0: sx + 10, dy: -35, lx: sx + 15 },
-          { x0: sx + 10, dy: 45, lx: sx + 15 },
-          { x0: sx + 10, dy: -45, lx: sx + 15 },
-          { x0: sx + 10, dy: 55, lx: sx + 15 },
-          { x0: sx + 10, dy: 35, lx: sx + 10 - wNeed },
-          { x0: sx + 10, dy: -35, lx: sx + 10 - wNeed },
+          { x0: sx + 20, dy: 0, lx: sx + 20, align: RIGHT_ALIGN },
+          { x0: sx + 10, dy: 25, lx: sx + 20, align: RIGHT_ALIGN },
+          { x0: sx + 10, dy: -25, lx: sx + 20, align: RIGHT_ALIGN },
+          { x0: sx + 10, dy: 35, lx: sx + 15, align: RIGHT_ALIGN },
+          { x0: sx + 10, dy: -35, lx: sx + 15, align: RIGHT_ALIGN },
+          { x0: sx + 10, dy: 45, lx: sx + 15, align: RIGHT_ALIGN },
+          { x0: sx + 10, dy: -45, lx: sx + 15, align: RIGHT_ALIGN },
+          { x0: sx + 10, dy: 55, lx: sx + 15, align: RIGHT_ALIGN },
+          { x0: sx + 10, dy: 35, lx: sx - 10, align: LEFT_ALIGN },
+          { x0: sx + 10, dy: -35, lx: sx - 10, align: LEFT_ALIGN },
         ];
         for (const esc of escapes) {
           const ly = sy + esc.dy;
-          const b = labelBox(esc.lx, ly, net);
-          if (esc.lx >= 35 && boxFree(b, null, w.id)) {
+          const b = labelBox(esc.lx, ly, net, esc.align);
+          if (b.minX >= 30 && boxFree(b, null, w.id)) {
             newLine = esc.dy === 0
               ? [[sx, sy], [esc.lx, sy]]
               : [[sx, sy], [esc.x0, sy], [esc.x0, ly], [esc.lx, ly]];
             newLx = esc.lx;
             newLy = ly;
+            chosenAlign = esc.align;
             escaped = esc.dy !== 0;
             break;
           }
@@ -814,20 +874,23 @@ for (const w of wires) {
           newLine = [[sx, sy], [candX, sy]];
           newLx = candX;
           newLy = sy;
+          chosenAlign = RIGHT_ALIGN;
         }
       }
     } else if (pin.side === 'top') {
       const cands = [
-        { dy: 20, dx: 15 },
-        { dy: 30, dx: 15 },
-        { dy: 20, dx: -wNeed },
+        { dy: 20, dx: 15, align: RIGHT_ALIGN },
+        { dy: 30, dx: 15, align: RIGHT_ALIGN },
+        { dy: 20, dx: -15, align: LEFT_ALIGN },
       ];
       for (const c of cands) {
         const lx = sx + c.dx, ly = sy + c.dy;
-        if (lx >= 35 && boxFree(labelBox(lx, ly, net), null, w.id)) {
+        const b = labelBox(lx, ly, net, c.align);
+        if (b.minX >= 30 && boxFree(b, null, w.id)) {
           newLine = [[sx, sy], [sx, ly], [lx, ly]];
           newLx = lx;
           newLy = ly;
+          chosenAlign = c.align;
           break;
         }
       }
@@ -835,19 +898,22 @@ for (const w of wires) {
         newLine = [[sx, sy], [sx, sy + 20], [sx + 15, sy + 20]];
         newLx = sx + 15;
         newLy = sy + 20;
+        chosenAlign = RIGHT_ALIGN;
       }
     } else {
       const cands = [
-        { dy: -20, dx: 15 },
-        { dy: -30, dx: 15 },
-        { dy: -20, dx: -wNeed },
+        { dy: -20, dx: 15, align: RIGHT_ALIGN },
+        { dy: -30, dx: 15, align: RIGHT_ALIGN },
+        { dy: -20, dx: -15, align: LEFT_ALIGN },
       ];
       for (const c of cands) {
         const lx = sx + c.dx, ly = sy + c.dy;
-        if (lx >= 35 && boxFree(labelBox(lx, ly, net), null, w.id)) {
+        const b = labelBox(lx, ly, net, c.align);
+        if (b.minX >= 30 && boxFree(b, null, w.id)) {
           newLine = [[sx, sy], [sx, ly], [lx, ly]];
           newLx = lx;
           newLy = ly;
+          chosenAlign = c.align;
           break;
         }
       }
@@ -855,11 +921,13 @@ for (const w of wires) {
         newLine = [[sx, sy], [sx, sy - 20], [sx + 15, sy - 20]];
         newLx = sx + 15;
         newLy = sy - 20;
+        chosenAlign = RIGHT_ALIGN;
       }
     }
 
-    occupiedBoxes.push(labelBox(newLx, newLy, net));
+    occupiedBoxes.push(labelBox(newLx, newLy, net, chosenAlign));
     setWireSegs(w.id, newLine);
+    desiredNetLabelAligns.push({ x: newLx, y: newLy, net, alignMode: chosenAlign });
 
     // Replace wire (omitting `net` so no duplicate wire text is stamped) and update/recreate NetLabel
     const rmRes = await eda.sch_SourcePrimitiveWire.remove({ ...identity, primitiveId: w.id });
@@ -955,11 +1023,37 @@ for (const w of wires) {
   }
 }
 
-// Phase 2: Wait for consistent wire geometry, then relocate any component Designator/Name/Value
-// that collides with wires, pin leads, component bodies, flags, or NetLabels.
-if (wiresCleaned > 0) {
+// Phase 1b: Apply outward alignMode (RIGHT_MIDDLE=8 for leftward stubs, LEFT_MIDDLE=2 for rightward stubs)
+// so NO green wire ever runs underneath blue NetLabel text or underscores!
+if (wiresCleaned > 0 || desiredNetLabelAligns.length > 0) {
   await eda.sch_Document.waitForAllDocsConsistent({ timeoutMs: 60000 });
 }
+let labelsAligned = 0;
+if (desiredNetLabelAligns.length > 0) {
+  const refreshedAttrs = (await eda.sch_PrimitiveAttribute.getAll()) || [];
+  for (const target of desiredNetLabelAligns) {
+    const match = refreshedAttrs.find(a => {
+      const k = String(a.getState_Key() || '').toLowerCase();
+      const v = String(a.getState_Value() || '');
+      const ax = Number(a.getState_X());
+      const ay = Number(a.getState_Y());
+      return k === 'name' && v === target.net && samePt([ax, ay], [target.x, target.y], 4);
+    });
+    if (match) {
+      const curAm = typeof match.getState_AlignMode === 'function' ? Number(match.getState_AlignMode() || 3) : 3;
+      if (curAm !== target.alignMode) {
+        await eda.sch_PrimitiveAttribute.modify(match.getState_PrimitiveId(), { alignMode: target.alignMode });
+        labelsAligned += 1;
+      }
+    }
+  }
+  if (labelsAligned > 0) {
+    await eda.sch_Document.waitForAllDocsConsistent({ timeoutMs: 60000 });
+  }
+}
+
+// Phase 2: Relocate any component Designator/Name/Value or Power NetFlag Name
+// that collides with wires, pin leads, component bodies, flags, or outward-aligned NetLabels.
 const attrPass = await repositionCollidingComponentAttributes();
 
 await eda.sch_Document.save();
@@ -977,6 +1071,7 @@ return {
   wiresCleaned,
   stubsResized,
   labelsEscaped,
+  labelsAligned,
   attrsRepositioned: attrPass.count,
   repositionedAttrs: attrPass.moved,
   beforePngB64,
@@ -1080,6 +1175,7 @@ def tidy_live_schematic(
         wires_cleaned=int(val.get("wiresCleaned", 0)),
         stubs_resized=int(val.get("stubsResized", 0)),
         labels_escaped=int(val.get("labelsEscaped", 0)),
+        labels_aligned=int(val.get("labelsAligned", 0)),
         attrs_repositioned=int(val.get("attrsRepositioned", 0)),
         repositioned_attrs=list(val.get("repositionedAttrs") or []),
         electrical_equivalence_verified=(len(diffs) == 0),

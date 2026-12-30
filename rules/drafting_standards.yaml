@@ -14,10 +14,14 @@ net_naming:
   rationale: "Omit net on SCH_SourcePrimitiveWire.add whenever a Power/Ground flag or explicit NetLabel names the wire so JLCEDA never stamps duplicate vertical text colliding with flags or component bodies."
 
 label_clearance:
-  anchor_alignment: "left"  # JLCEDA NetLabel (rotation=0) starts at (x, y) and grows rightward
+  anchor_alignment: "outward"  # Leftward stubs use RIGHT_MIDDLE (8) growing leftward; rightward stubs use LEFT_MIDDLE (2) growing rightward -> ZERO wire under text
+  outward_netlabel_alignment: true
+  left_netlabel_align_mode: 8   # ESCH_PrimitiveTextAlignMode.RIGHT_MIDDLE
+  right_netlabel_align_mode: 2  # ESCH_PrimitiveTextAlignMode.LEFT_MIDDLE
   char_width_units: 8.2
   padding_units: 20
-  min_left_stub_length: 50
+  left_stub_length: 30
+  min_left_stub_length: 50  # Fallback stub length only if outward alignment is disabled
   right_stub_length: 30
   right_component_min_gap: 40
   vertical_pin_label_strategy: "l_bend_horizontal"  # 20 vertical + 20 horizontal stub before horizontal NetLabel

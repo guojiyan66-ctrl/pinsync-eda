@@ -776,16 +776,22 @@ async function addWire(pts) {{
   if (!res.ok) throw new Error(`addWire failed: ${{res.error.message}}`);
 }}
 
-async function addLabel(net, x, y) {{
+const desiredNetLabelAligns = [];
+
+async function addLabel(net, x, y, alignMode = null) {{
+  const sx = snap10(x), sy = snap10(y);
   const res = await eda.sch_SourcePrimitiveAttribute.addNetLabel({{
     ...identity,
     net,
-    x: snap10(x),
-    y: snap10(y),
+    x: sx,
+    y: sy,
     rotation: 0,
     mirror: false,
   }});
   if (!res.ok) throw new Error(`addLabel(${{net}}) failed: ${{res.error.message}}`);
+  if (alignMode !== null && DRAFTING.outwardNetLabelAlignment) {{
+    desiredNetLabelAligns.push({{ x: sx, y: sy, net, alignMode }});
+  }}
 }}
 
 async function addFlag(type, net, x, y, rotation = 0) {{
@@ -803,22 +809,24 @@ async function addFlag(type, net, x, y, rotation = 0) {{
 
 async function stubPin(pin, net) {{
   const sx = snap10(pin.x), sy = snap10(pin.y);
+  const leftAlign = DRAFTING.outwardNetLabelAlignment ? Number(DRAFTING.leftNetLabelAlignMode || 8) : null;
+  const rightAlign = DRAFTING.outwardNetLabelAlignment ? Number(DRAFTING.rightNetLabelAlignMode || 2) : null;
   if (pin.side === 'left') {{
-    const len = estimateLabelWidth(net);
+    const len = DRAFTING.outwardNetLabelAlignment ? Number(DRAFTING.leftStubLength || 30) : estimateLabelWidth(net);
     const ex = sx - len;
     await addWire([[sx, sy], [ex, sy]]);
-    await addLabel(net, ex, sy);
+    await addLabel(net, ex, sy, leftAlign);
   }} else if (pin.side === 'right') {{
     const ex = sx + DRAFTING.rightStubLength;
     await addWire([[sx, sy], [ex, sy]]);
-    await addLabel(net, ex, sy);
+    await addLabel(net, ex, sy, rightAlign);
   }} else if (pin.side === 'top') {{
     // L-bend horizontal stub so label stays upright and clear of IC body
     await addWire([[sx, sy], [sx, sy + 30], [sx + 30, sy + 30]]);
-    await addLabel(net, sx + 30, sy + 30);
+    await addLabel(net, sx + 30, sy + 30, rightAlign);
   }} else {{
     await addWire([[sx, sy], [sx, sy - 20], [sx + 20, sy - 20]]);
-    await addLabel(net, sx + 20, sy - 20);
+    await addLabel(net, sx + 20, sy - 20, rightAlign);
   }}
 }}
 
@@ -975,6 +983,20 @@ for (const blk of SPEC.blocks) {{
 }}
 
 await eda.sch_Document.waitForAllDocsConsistent({{ timeoutMs: 60000 }});
+if (desiredNetLabelAligns.length > 0) {{
+  const allNl = (await eda.sch_PrimitiveAttribute.getAll()) || [];
+  for (const target of desiredNetLabelAligns) {{
+    const m = allNl.find(a =>
+      String(a.getState_Key() || '').toLowerCase() === 'name' &&
+      String(a.getState_Value() || '') === target.net &&
+      Math.hypot(Number(a.getState_X()) - target.x, Number(a.getState_Y()) - target.y) <= 4
+    );
+    if (m) {{
+      await eda.sch_PrimitiveAttribute.modify(m.getState_PrimitiveId(), {{ alignMode: target.alignMode }});
+    }}
+  }}
+  await eda.sch_Document.waitForAllDocsConsistent({{ timeoutMs: 60000 }});
+}}
 {build_attribute_clearance_js_snippet()}
 const attrPass = await repositionCollidingComponentAttributes();
 

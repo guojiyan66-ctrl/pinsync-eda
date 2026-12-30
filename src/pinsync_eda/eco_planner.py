@@ -438,6 +438,7 @@ function estimateLabelWidth(net) {{
 }}
 
 let pullupOffsetX = 0;
+const desiredNetLabelAligns = [];
 
 for (const act of ECO_ACTIONS) {{
   if (act.action_type === 'REMAP_GPIO') {{
@@ -477,11 +478,13 @@ for (const act of ECO_ACTIONS) {{
     const sy = snap10(newPin.y);
     let linePts = [];
     let lx = sx, ly = sy;
+    let alignMode = DRAFTING.outwardNetLabelAlignment ? Number(DRAFTING.rightNetLabelAlignMode || 2) : null;
     if (newPin.side === 'left') {{
-      const len = estimateLabelWidth(act.target_net);
+      const len = DRAFTING.outwardNetLabelAlignment ? Number(DRAFTING.leftStubLength || 30) : estimateLabelWidth(act.target_net);
       lx = sx - len;
       ly = sy;
       linePts = [[sx, sy], [lx, ly]];
+      alignMode = DRAFTING.outwardNetLabelAlignment ? Number(DRAFTING.leftNetLabelAlignMode || 8) : null;
     }} else if (newPin.side === 'right') {{
       lx = sx + DRAFTING.rightStubLength;
       ly = sy;
@@ -501,6 +504,9 @@ for (const act of ECO_ACTIONS) {{
     if (!wRes.ok) throw new Error('Wire add failed: ' + wRes.error.message);
     const lRes = await eda.sch_SourcePrimitiveAttribute.addNetLabel({{ ...identity, net: act.target_net, x: lx, y: ly, rotation: 0, mirror: false }});
     if (!lRes.ok) throw new Error('NetLabel add failed: ' + lRes.error.message);
+    if (alignMode !== null) {{
+      desiredNetLabelAligns.push({{ x: lx, y: ly, net: act.target_net, alignMode }});
+    }}
     report.applied.push(act);
   }} else if (act.action_type === 'ADD_I2C_PULLUP') {{
     const byId = await eda.lib_Device.getByLcscIds(act.part_lcsc || 'C17673');
@@ -545,6 +551,21 @@ for (const act of ECO_ACTIONS) {{
     await eda.sch_SourcePrimitiveWire.add({{ ...identity, line: [[bx, by], [bx, by - 20], [bx + 20, by - 20]] }});
     await eda.sch_SourcePrimitiveAttribute.addNetLabel({{ ...identity, net: act.target_net, x: bx + 20, y: by - 20, rotation: 0, mirror: false }});
     report.applied.push(act);
+  }}
+}}
+
+if (desiredNetLabelAligns.length > 0) {{
+  await eda.sch_Document.waitForAllDocsConsistent({{ timeoutMs: 60000 }});
+  const allNl = (await eda.sch_PrimitiveAttribute.getAll()) || [];
+  for (const target of desiredNetLabelAligns) {{
+    const m = allNl.find(a =>
+      String(a.getState_Key() || '').toLowerCase() === 'name' &&
+      String(a.getState_Value() || '') === target.net &&
+      Math.hypot(Number(a.getState_X()) - target.x, Number(a.getState_Y()) - target.y) <= 4
+    );
+    if (m) {{
+      await eda.sch_PrimitiveAttribute.modify(m.getState_PrimitiveId(), {{ alignMode: target.alignMode }});
+    }}
   }}
 }}
 
