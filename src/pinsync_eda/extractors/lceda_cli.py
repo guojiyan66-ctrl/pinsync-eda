@@ -23,7 +23,8 @@ from typing import Any
 from pinsync_eda.extractors.netlist import parse_protel2_text
 from pinsync_eda.ir import DiagnosticIR, HardwareIR
 
-_LIVE_EXTRACT_JS = r"""
+_LIVE_EXTRACT_JS_TEMPLATE = r"""
+const TARGET_PAGE = __TARGET_PAGE_JSON__;
 const envVersion = eda.sys_Environment.getEditorCurrentVersion();
 const projInfo = await eda.dmt_Project.getCurrentProjectInfo();
 if (!projInfo) {
@@ -35,12 +36,29 @@ if (!schs || schs.length === 0 || !schs[0].page || schs[0].page.length === 0) {
   throw new Error('Active project has no schematic pages.');
 }
 
-const page = schs[0].page[0];
-const tabId = await eda.dmt_EditorControl.openDocument(page.uuid);
+const allPages = [];
+for (const s of schs) {
+  for (const p of (s.page || [])) {
+    allPages.push({ schName: s.name, schUuid: s.uuid, name: p.name, uuid: p.uuid });
+  }
+}
+
+let chosen = allPages[0];
+if (TARGET_PAGE && String(TARGET_PAGE).toLowerCase() !== 'all') {
+  const needle = String(TARGET_PAGE).trim().toLowerCase();
+  const exact = allPages.find(p => String(p.name || '').trim().toLowerCase() === needle);
+  const partial = allPages.find(p => String(p.name || '').trim().toLowerCase().includes(needle));
+  chosen = exact || partial;
+  if (!chosen) {
+    throw new Error(`Schematic page '${TARGET_PAGE}' not found. Available pages: ${allPages.map(p => p.name).join(', ')}`);
+  }
+}
+
+const tabId = await eda.dmt_EditorControl.openDocument(chosen.uuid);
 if (tabId) {
   await eda.dmt_EditorControl.waitForDocumentReady(tabId, 60000);
 }
-const consistent = await eda.sch_Document.waitForAllDocsConsistent({ timeoutMs: 60000 });
+const consistent = await eda.sch_Document.waitForAllDocsConsistent({ timeoutMs: 30000 });
 
 const nf = await eda.sch_ManufactureData.getNetlistFile('pinsync_live_export', 'Protel2');
 const netlistText = nf && typeof nf.text === 'function' ? await nf.text() : String(nf || '');
@@ -57,8 +75,10 @@ return {
   edaVersion: envVersion,
   projectName: projInfo.friendlyName || projInfo.name || projInfo.uuid,
   projectUuid: projInfo.uuid,
-  schematicName: schs[0].name,
-  pageName: page.name,
+  schematicName: chosen.schName,
+  pageName: chosen.name,
+  pages: allPages.map(p => p.name),
+  pageCount: allPages.length,
   consistent,
   drcCount: drcViolations.length,
   drcViolations,
@@ -278,6 +298,7 @@ def extract_live_session(
     session_id: str | None = None,
     project_path: str | None = None,
     project_hint: str | None = None,
+    page_name: str | None = None,
     timeout_s: int = 120,
 ) -> HardwareIR:
     """Extract canonical HardwareIR directly from a running JLCEDA Pro session."""
@@ -305,7 +326,11 @@ def extract_live_session(
 
         with tempfile.TemporaryDirectory() as tmpdir:
             code_file = Path(tmpdir) / "live_extract.js"
-            code_file.write_text(_LIVE_EXTRACT_JS, encoding="utf-8")
+            script_text = _LIVE_EXTRACT_JS_TEMPLATE.replace(
+                "__TARGET_PAGE_JSON__",
+                json.dumps(page_name or ""),
+            )
+            code_file.write_text(script_text, encoding="utf-8")
             invoked = _run_cli(
                 binary,
                 [
@@ -336,6 +361,8 @@ def extract_live_session(
                 "projectUuid": val.get("projectUuid", ""),
                 "schematicName": val.get("schematicName", ""),
                 "pageName": val.get("pageName", ""),
+                "pages": val.get("pages", []),
+                "pageCount": val.get("pageCount", 1),
                 "drcCount": val.get("drcCount", 0),
                 "consistentOk": bool((val.get("consistent") or {}).get("ok")),
             }

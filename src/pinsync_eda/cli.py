@@ -23,6 +23,7 @@ from pinsync_eda.extractors import (
 from pinsync_eda.ir import HardwareIR
 from pinsync_eda.linter import lint_hardware_ir
 from pinsync_eda.llm_client import ProviderConfig
+from pinsync_eda.mcp_server import serve_stdio
 from pinsync_eda.synth_sch import synthesize_schematic_from_firmware
 from pinsync_eda.tidy_sch import tidy_live_schematic
 
@@ -93,9 +94,15 @@ def _load_or_extract_ir(
     live: bool,
     session: str | None,
     project: str | None = None,
+    page: str | None = None,
 ) -> HardwareIR:
     if live:
-        return extract_live_session(session_id=session, project_path=source, project_hint=project)
+        return extract_live_session(
+            session_id=session,
+            project_path=source,
+            project_hint=project,
+            page_name=page,
+        )
     if not source:
         raise SystemExit("Either --source <path> or --live is required.")
     src_path = Path(source)
@@ -136,7 +143,7 @@ def _load_provider(config_path: str | None, vendor_name: str | None) -> Provider
 
 
 def cmd_extract(args: argparse.Namespace) -> int:
-    ir = _load_or_extract_ir(args.source, args.live, args.session, args.project)
+    ir = _load_or_extract_ir(args.source, args.live, args.session, args.project, getattr(args, "page", None))
     if args.out:
         out_path = ir.save(args.out)
         print(
@@ -160,7 +167,7 @@ def cmd_extract(args: argparse.Namespace) -> int:
 
 
 def cmd_lint(args: argparse.Namespace) -> int:
-    ir = _load_or_extract_ir(args.source, args.live, args.session, args.project)
+    ir = _load_or_extract_ir(args.source, args.live, args.session, args.project, getattr(args, "page", None))
     result = lint_hardware_ir(
         ir,
         mcu=args.mcu,
@@ -271,9 +278,15 @@ def cmd_tidy(args: argparse.Namespace) -> int:
         out_dir=args.out,
         session_id=args.session,
         project_hint=args.project,
+        page_name=args.page,
+        relayout=args.relayout,
     )
     print(json.dumps(report.to_dict(), ensure_ascii=False, indent=2))
     return 0 if report.converged else 2
+
+
+def cmd_mcp(_args: argparse.Namespace) -> int:
+    return serve_stdio()
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -292,6 +305,7 @@ def build_parser() -> argparse.ArgumentParser:
     extract.add_argument("--live", action="store_true", help="Extract directly from a running JLCEDA Pro session")
     extract.add_argument("--session", help="Optional explicit JLCEDA Pro sessionId for --live")
     extract.add_argument("--project", help="Optional project name/title filter when multiple JLCEDA windows are open")
+    extract.add_argument("--page", help="Optional schematic sheet/page name for multi-sheet projects")
     extract.add_argument("--out", "-o", help="Write Hardware IR JSON to this file")
     extract.add_argument("--allow-errors", action="store_true", help="Return exit code 0 even if diagnostics contain ERRORs")
     extract.set_defaults(func=cmd_extract)
@@ -301,6 +315,7 @@ def build_parser() -> argparse.ArgumentParser:
     lint.add_argument("--live", action="store_true", help="Extract live from JLCEDA Pro then lint")
     lint.add_argument("--session", help="Optional explicit JLCEDA Pro sessionId for --live")
     lint.add_argument("--project", help="Optional project name/title filter when multiple JLCEDA windows are open")
+    lint.add_argument("--page", help="Optional schematic sheet/page name for multi-sheet projects")
     lint.add_argument("--mcu", help="Target MCU ruleset (esp32-wroom-32, stm32f103c8t6, rp2040)")
     lint.add_argument("--wifi", action="store_true", help="Treat Wi-Fi/BLE as active (escalates ESP32 ADC2 usage to ERROR)")
     lint.add_argument("--strict-i2c", action="store_true", help="Require explicit pull-up resistors even for breakout modules")
@@ -363,8 +378,13 @@ def build_parser() -> argparse.ArgumentParser:
     tidy = sub.add_parser("tidy", help="Audit and auto-optimize an existing live JLCEDA Pro schematic to eliminate label overlaps & grid warnings")
     tidy.add_argument("--session", help="Optional explicit JLCEDA Pro sessionId")
     tidy.add_argument("--project", help="Optional project name/title filter when multiple JLCEDA windows are open")
+    tidy.add_argument("--page", help="Optional schematic page name (or 'all' to tidy every sheet in a multi-sheet project)")
+    tidy.add_argument("--relayout", action="store_true", help="Re-pack existing schematic modules onto a clean two-row A4 grid with 0-diff electrical equivalence proof")
     tidy.add_argument("--out", "-o", required=True, help="Output directory for before/after screenshots, IR equivalence diff, and report")
     tidy.set_defaults(func=cmd_tidy)
+
+    mcp = sub.add_parser("mcp", help="Run PinSync-EDA as a native stdio MCP (Model Context Protocol) server")
+    mcp.set_defaults(func=cmd_mcp)
 
     return parser
 

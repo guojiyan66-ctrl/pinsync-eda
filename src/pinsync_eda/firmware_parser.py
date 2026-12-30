@@ -27,9 +27,9 @@ _PIN_SIGNAL_HINT_RE = re.compile(
     re.IGNORECASE,
 )
 
-# 1) #define NAME 21  or  #define NAME GPIO_NUM_21  or  #define NAME PA9
+# 1) #define NAME 21  or  #define NAME GPIO_NUM_21  or  #define NAME PA9  or  #define NAME GP4
 _DEFINE_RE = re.compile(
-    r"^\s*#define\s+([A-Za-z_][A-Za-z0-9_]*)\s+(?:GPIO_NUM_(\d{1,2})|(\d{1,2})|(P[A-G]\d{1,2}))\b"
+    r"^\s*#define\s+([A-Za-z_][A-Za-z0-9_]*)\s+(?:GPIO_NUM_(\d{1,2})|(\d{1,2})|(P[A-G]\d{1,2})|(GP\d{1,2}))\b"
 )
 
 # 2) constexpr uint8_t SD_CS = 5;  /  static const int OLED_SDA = 22;  /  const uint LED_PIN = 25;
@@ -100,11 +100,12 @@ def parse_firmware_file(path: str | Path, *, base_dir: Path | None = None) -> li
         m_def = _DEFINE_RE.match(code)
         if m_def:
             sym = m_def.group(1)
-            if m_def.group(4):  # PA9..PG15
+            if m_def.group(4) or m_def.group(5):  # PA9..PG15 or GP0..GP29
+                raw_pin = (m_def.group(4) or m_def.group(5)).upper()
                 bindings.append(
                     FirmwarePinBinding(
                         symbol=sym,
-                        gpio=m_def.group(4).upper(),
+                        gpio=raw_pin,
                         file=rel,
                         line=lineno,
                         raw_line=raw_line.rstrip(),

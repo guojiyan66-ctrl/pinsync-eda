@@ -73,7 +73,7 @@ pinsync gen-bsp --source tmp/ir.json --out tmp/bsp --verify
 When the user confirms applying schematic changes to an open JLCEDA Pro window, run `pinsync agent-fix ... --apply-live-eco` (or invoke `tmp/fix_out/apply_eco.js` through `lceda-pro invoke --code-file`) and report the post-ECO `sch_Drc.check` count.
 
 ### Step 6: Code-to-Schematic Synthesis (Firmware → 0-DRC JLCEDA Schematic)
-When the user starts from embedded firmware (`board_pins.h` / `.ino` / `.c`) and wants to generate or redraw a clean schematic directly in JLCEDA Pro:
+When the user starts from embedded firmware (`board_pins.h` / `.ino` / `.c`) for **ESP32-WROOM-32E**, **STM32F103C8T6**, or **RP2040** and wants to generate or redraw a clean schematic directly in JLCEDA Pro:
 ```bash
 # Generate target IR + 10-grid JLCEDA Source API builder script (auto-remaps unsafe GPIOs):
 pinsync synth-sch --firmware <path/to/firmware> --wifi --out tmp/synth_out
@@ -81,11 +81,21 @@ pinsync synth-sch --firmware <path/to/firmware> --wifi --out tmp/synth_out
 # Execute directly in a running JLCEDA Pro window and verify 0 DRC + 0 Lint + 0 Diff:
 pinsync synth-sch --firmware <path/to/firmware> --out tmp/synth_out --apply-live
 ```
-This automatically synthesizes the MCU minimum system (shared decoupling bus + vertical EN reset RC with T-tap), auto-adds direct-wired 4.7kOhm I2C pull-ups (supporting simultaneous BME280 + OLED on shared I2C), dynamically packs SPI/I2S/I2C/Encoder/LED/Buzzer/ADC peripheral modules onto an aligned two-row A4 grid with equal `20u` gutters and real Power/Ground symbols, marks unused pins No-Connect, and verifies `sch_Drc.check` = 0.
+This automatically synthesizes the MCU minimum system (shared decoupling bus + vertical reset RC with T-tap, plus 4P SWD debug header for STM32/RP2040), auto-adds direct-wired 4.7kOhm I2C pull-ups (supporting simultaneous BME280 + OLED on shared I2C), upgrades buzzer/relay/motor outputs to **NPN S8050 low-side transistor drivers**, dynamically packs all peripheral modules onto an aligned two-row A4 grid with equal `20u` gutters and real Power/Ground symbols, marks unused pins No-Connect, and verifies `sch_Drc.check` = 0.
 
-### Step 7: Audit & Auto-Tidy Any Existing Live Schematic (`pinsync tidy`)
-When an existing JLCEDA Pro schematic has overlapping wire/label text, off-grid stubs, or colliding left-side labels:
+### Step 7: Audit, Auto-Tidy & Full Modular Relayout (`pinsync tidy`)
+When an existing JLCEDA Pro schematic has overlapping wire/label text, off-grid stubs, or disorganized placement:
 ```bash
-pinsync tidy --project <project-name> --out tmp/tidy_out
+# In-place anti-overlap cleanup + modular dashed framing (never moves parts):
+pinsync tidy --project <project-name> --page <sheet-name> --out tmp/tidy_out
+
+# Full two-row A4 modular auto-relayout (re-packs parts + rebuilds clean nets + 0-diff equivalence proof):
+pinsync tidy --project <project-name> --relayout --out tmp/relayout_out
 ```
-This removes redundant wire-level text on flag/label/pin-to-pin wires, dynamically resizes colliding left-side stubs, escapes narrow-corridor collisions via L-bends, snaps off-grid stubs to clean grid steps, verifies `sch_Drc.check` = 0, and mathematically proves 100% before/after netlist electrical equivalence.
+Both modes verify `sch_Drc.check` = 0 and mathematically prove 100% before/after netlist electrical equivalence.
+
+### Step 8: Native Zero-Dependency Stdio MCP Server (`pinsync mcp`)
+Expose all 8 PinSync-EDA tools (`pinsync_doctor`, `pinsync_extract`, `pinsync_lint`, `pinsync_diff`, `pinsync_gen_bsp`, `pinsync_agent_fix`, `pinsync_synth_sch`, `pinsync_tidy`) directly to any MCP-compatible host (Antigravity, Claude Code, Codex, Cursor, Trae) via:
+```bash
+pinsync mcp
+```

@@ -40,12 +40,16 @@ from pinsync_eda.tidy_sch import (
 # Verified LCSC Basic / Standard parts (tested on JLCEDA Pro v4.1.148)
 LCSC_PARTS = {
     "ESP32_WROOM_32E": "C701341",
+    "STM32F103C8T6": "C8734",
+    "RP2040": "C2040",
     "CAP_10UF_0805": "C15850",
     "CAP_100NF_0805": "C49678",
     "RES_1K_0805": "C17513",
     "RES_4K7_0805": "C17673",
+    "RES_10K_0805": "C17414",
     "RES_100K_0805": "C149504",
     "LED_RED_0805": "C84256",
+    "NPN_S8050": "C2146",
     "BME280": "C92489",
     "HDR_2P": "C131337",
     "HDR_4P": "C9900236824",
@@ -55,6 +59,7 @@ LCSC_PARTS = {
 _ESP32_ADC1_PINS = ["GPIO32", "GPIO33", "GPIO34", "GPIO35", "GPIO36", "GPIO39"]
 _ADC_HINT_RE = re.compile(r"(ADC|VBAT|BATT|ANALOG|SENSE|NTC|POT)", re.IGNORECASE)
 _LED_HINT_RE = re.compile(r"(^|_)LED(\d*$|_)", re.IGNORECASE)
+_ACTUATOR_HINT_RE = re.compile(r"(BUZZER|BEEP|RELAY|MOTOR|SOLENOID|FAN|PUMP)", re.IGNORECASE)
 _OLED_HINT_RE = re.compile(r"(OLED|SSD1306|SH1106|DISP)", re.IGNORECASE)
 _BME_HINT_RE = re.compile(r"(BME|BMP|TEMP|HUMI|BARO|SENSOR)", re.IGNORECASE)
 
@@ -136,8 +141,11 @@ class SynthReport:
 
 def _infer_mcu_from_bindings(bindings: list[FirmwarePinBinding]) -> str:
     for b in bindings:
-        if re.match(r"^P[A-G]\d{1,2}$", b.gpio.upper()):
+        g = b.gpio.upper()
+        if re.match(r"^P[A-G]\d{1,2}$", g):
             return "stm32f103c8t6"
+        if re.match(r"^GP\d{1,2}$", g):
+            return "rp2040"
     return "esp32-wroom-32"
 
 
@@ -226,18 +234,34 @@ def _validate_and_remap_signals(
 def _plan_blocks(
     signals: list[tuple[str, str, str]],
     firmware_text_hint: str,
+    *,
+    mcu: str = "esp32-wroom-32",
 ) -> list[SynthBlock]:
     """Group firmware signals into modular schematic circuit blocks."""
+    mcu_lower = mcu.lower()
     blocks: list[SynthBlock] = [
-        SynthBlock(kind="mcu_min_sys", label="MCU Minimum System (Decoupling + EN Reset RC)", designators=["U1", "C1", "C2", "R1", "C3"])
+        SynthBlock(kind="mcu_min_sys", label="MCU Minimum System (Decoupling + Reset RC)", designators=["U1", "C1", "C2", "R1", "C3"])
     ]
     by_role = {role: net for net, role, _ in signals}
     consumed_nets: set[str] = set()
-    r_idx = 2  # R1 reserved for EN pull-up
+    r_idx = 2  # R1 reserved for reset pull-up
     j_idx = 1
-    h_idx = 1  # H? prefix matches LCSC C124375 (HDR_2P) so JLCEDA ATTRMATCHCODE stays 0 DRC
+    h_idx = 1
+    q_idx = 1
     led_idx = 1
     u_idx = 2
+
+    # Auto-add 4P SWD debug header for STM32 / RP2040 targets
+    if mcu_lower.startswith(("stm32", "rp2040")):
+        blocks.append(
+            SynthBlock(
+                kind="swd_hdr",
+                label="SWD Debug 4-Pin Header",
+                signals={"SWDIO": "SWDIO", "SWCLK": "SWCLK"},
+                designators=[f"J{j_idx}"],
+            )
+        )
+        j_idx += 1
 
     # 1. I2C bus (always auto-add 4.7kOhm pull-ups + BME280 and/or OLED 4P header; both supported simultaneously!)
     if "I2C_SDA" in by_role and "I2C_SCL" in by_role:
@@ -340,7 +364,7 @@ def _plan_blocks(
         )
         j_idx += 1
 
-    # 5. Remaining individual signals -> LED, ADC divider, or 2P GPIO header
+    # 5. Remaining individual signals -> LED, NPN Actuator Driver, ADC divider, or 2P GPIO header
     for net, _role, _gpio in signals:
         if net in consumed_nets:
             continue
@@ -356,6 +380,18 @@ def _plan_blocks(
             )
             r_idx += 1
             led_idx += 1
+        elif _ACTUATOR_HINT_RE.search(net):
+            blocks.append(
+                SynthBlock(
+                    kind="actuator_driver",
+                    label=f"NPN S8050 Low-Side Driver ({net})",
+                    signals={"CTRL": net},
+                    designators=[f"R{r_idx}", f"Q{q_idx}", f"H{h_idx}"],
+                )
+            )
+            r_idx += 1
+            q_idx += 1
+            h_idx += 1
         elif _ADC_HINT_RE.search(net):
             blocks.append(
                 SynthBlock(
@@ -390,10 +426,12 @@ def _build_target_ir(
 ) -> HardwareIR:
     """Build canonical target HardwareIR representing the synthesized schematic."""
     components: list[ComponentIR] = []
+    mcu_lower = mcu.lower()
+    reset_net = "ESP_EN" if mcu_lower.startswith("esp32") else ("NRST" if mcu_lower.startswith("stm32") else "MCU_RUN")
     nets: dict[str, NetIR] = {
         "3V3": NetIR(name="3V3", is_power=True),
         "GND": NetIR(name="GND", is_ground=True),
-        "ESP_EN": NetIR(name="ESP_EN"),
+        reset_net: NetIR(name=reset_net),
     }
 
     def add_ep(net_name: str, des: str, pin_num: str, pin_name: str, gpio: str = "") -> PinRef:
@@ -411,31 +449,43 @@ def _build_target_ir(
     u1_pins = [
         add_ep("GND", "U1", "1", "GND"),
         add_ep("3V3", "U1", "2", "3V3"),
-        add_ep("ESP_EN", "U1", "3", "EN"),
+        add_ep(reset_net, "U1", "3", "EN" if reset_net == "ESP_EN" else reset_net),
     ]
+    if mcu_lower.startswith(("stm32", "rp2040")):
+        u1_pins.append(add_ep("SWDIO", "U1", "4", "SWDIO"))
+        u1_pins.append(add_ep("SWCLK", "U1", "5", "SWCLK"))
     for idx, (net, _role, gpio) in enumerate(signals, start=10):
         u1_pins.append(add_ep(net, "U1", str(idx), gpio, gpio=gpio))
 
-    mcu_dev = "ESP32-WROOM-32E-N4" if mcu.startswith("esp32") else mcu.upper()
+    if mcu_lower.startswith("esp32"):
+        mcu_dev, mcu_fp, mcu_lcsc = "ESP32-WROOM-32E-N4", "WIFI-SMD_ESP32-WROOM-32E", LCSC_PARTS["ESP32_WROOM_32E"]
+    elif mcu_lower.startswith("stm32"):
+        mcu_dev, mcu_fp, mcu_lcsc = "STM32F103C8T6", "LQFP-48", LCSC_PARTS["STM32F103C8T6"]
+    elif mcu_lower.startswith("rp2040"):
+        mcu_dev, mcu_fp, mcu_lcsc = "RP2040", "QFN-56", LCSC_PARTS["RP2040"]
+    else:
+        mcu_dev, mcu_fp, mcu_lcsc = mcu.upper(), mcu.upper(), ""
     components.append(
         ComponentIR(
             designator="U1",
             name=mcu_dev,
             device=mcu_dev,
             value=mcu_dev,
-            footprint="WIFI-SMD_ESP32-WROOM-32E" if mcu.startswith("esp32") else mcu.upper(),
+            footprint=mcu_fp,
             role="mcu",
-            properties={"Supplier Part": LCSC_PARTS["ESP32_WROOM_32E"] if mcu.startswith("esp32") else ""},
+            properties={"Supplier Part": mcu_lcsc},
             pins=u1_pins,
         )
     )
 
-    # Decoupling & EN RC
+    # Decoupling & Reset RC
+    reset_r_val = "100kOhm" if mcu_lower.startswith("esp32") else "10kOhm"
+    reset_r_lcsc = LCSC_PARTS["RES_100K_0805"] if mcu_lower.startswith("esp32") else LCSC_PARTS["RES_10K_0805"]
     for des, val, n1, n2, lcsc in (
         ("C1", "10uF", "3V3", "GND", LCSC_PARTS["CAP_10UF_0805"]),
         ("C2", "100nF", "3V3", "GND", LCSC_PARTS["CAP_100NF_0805"]),
-        ("R1", "100kOhm", "3V3", "ESP_EN", LCSC_PARTS["RES_100K_0805"]),
-        ("C3", "100nF", "ESP_EN", "GND", LCSC_PARTS["CAP_100NF_0805"]),
+        ("R1", reset_r_val, "3V3", reset_net, reset_r_lcsc),
+        ("C3", "100nF", reset_net, "GND", LCSC_PARTS["CAP_100NF_0805"]),
     ):
         components.append(
             ComponentIR(
@@ -586,6 +636,71 @@ def _build_target_ir(
                     pins=[add_ep(anode, led_des, "2", "+"), add_ep("GND", led_des, "1", "-")],
                 )
             )
+        elif blk.kind == "swd_hdr":
+            j = blk.designators[0]
+            pins = [
+                add_ep("3V3", j, "1", "3V3"),
+                add_ep("GND", j, "2", "GND"),
+                add_ep("SWDIO", j, "3", "SWDIO"),
+                add_ep("SWCLK", j, "4", "SWCLK"),
+            ]
+            components.append(
+                ComponentIR(
+                    designator=j,
+                    name=blk.label,
+                    device="HDR-M_2.54_1x4P",
+                    value="4P",
+                    footprint="HDR-TH_4P",
+                    role="connector",
+                    properties={"Supplier Part": LCSC_PARTS["HDR_4P"]},
+                    pins=pins,
+                )
+            )
+        elif blk.kind == "actuator_driver":
+            r_des, q_des, h_des = blk.designators
+            ctrl = blk.signals["CTRL"]
+            base_net = f"{q_des}_BASE"
+            col_net = f"{q_des}_COLL"
+            components.append(
+                ComponentIR(
+                    designator=r_des,
+                    name="1kOhm",
+                    device="0805W8F1001T5E",
+                    value="1kOhm",
+                    footprint="R0805",
+                    role="passive",
+                    properties={"Supplier Part": LCSC_PARTS["RES_1K_0805"]},
+                    pins=[add_ep(ctrl, r_des, "2", "2"), add_ep(base_net, r_des, "1", "1")],
+                )
+            )
+            components.append(
+                ComponentIR(
+                    designator=q_des,
+                    name="S8050",
+                    device="S8050",
+                    value="S8050",
+                    footprint="SOT-23",
+                    role="transistor",
+                    properties={"Supplier Part": LCSC_PARTS["NPN_S8050"]},
+                    pins=[
+                        add_ep(base_net, q_des, "1", "B"),
+                        add_ep("GND", q_des, "2", "E"),
+                        add_ep(col_net, q_des, "3", "C"),
+                    ],
+                )
+            )
+            components.append(
+                ComponentIR(
+                    designator=h_des,
+                    name=blk.label,
+                    device="B2B-PH-K-S(LF)(SN)",
+                    value="2P",
+                    footprint="HDR-TH_2P",
+                    role="connector",
+                    properties={"Supplier Part": LCSC_PARTS["HDR_2P"]},
+                    pins=[add_ep("3V3", h_des, "1", "1"), add_ep(col_net, h_des, "2", "2")],
+                )
+            )
         elif blk.kind == "adc_divider":
             r_top, r_bot, j_bat = blk.designators
             adc_net = blk.signals["ADC"]
@@ -624,6 +739,25 @@ def _build_target_ir(
                     properties={"Supplier Part": LCSC_PARTS["HDR_2P"]},
                     pins=[add_ep("VBAT", j_bat, "1", "1"), add_ep("GND", j_bat, "2", "2")],
                 )
+            )
+        elif blk.kind == "actuator_driver":
+            sig = blk.signals.get("CTRL", "LOAD")
+            title = "蜂鸣器三极管驱动" if any(k in sig.upper() for k in ("BUZZER", "BEEP")) else (
+                "继电器三极管驱动" if "RELAY" in sig.upper() else "NPN 负载驱动电路"
+            )
+            slot = LayoutSlot(
+                slot_id=f"driver_{idx}",
+                title=title,
+                row=1,
+                min_x=0,
+                min_y=row1_y0,
+                max_x=0,
+                max_y=row1_y1,
+                min_width=180,
+                weight=0.95,
+                kind="actuator_driver",
+                block_indices=[idx],
+                designators=list(blk.designators),
             )
         elif blk.kind == "gpio_hdr":
             j = blk.designators[0]
@@ -874,9 +1008,11 @@ def plan_layout_slots(blocks: list[SynthBlock], *, mcu: str = "esp32-wroom-32") 
 
     # Row 2 peripheral modules ordered left-to-right by ergonomic reading flow
     order_rank = {
+        "swd_hdr": 5,
         "encoder_hdr": 10,
         "i2c_oled_hdr": 15,
         "led": 20,
+        "actuator_driver": 25,
         "gpio_hdr": 30,
         "i2s_hdr": 40,
         "spi_hdr": 50,
@@ -886,7 +1022,22 @@ def plan_layout_slots(blocks: list[SynthBlock], *, mcu: str = "esp32-wroom-32") 
     for idx, blk in enumerate(blocks):
         if idx in consumed:
             continue
-        if blk.kind == "encoder_hdr":
+        if blk.kind == "swd_hdr":
+            slot = LayoutSlot(
+                slot_id=f"swd_{idx}",
+                title="SWD 调试下载接口",
+                row=1,
+                min_x=0,
+                min_y=row1_y0,
+                max_x=0,
+                max_y=row1_y1,
+                min_width=180,
+                weight=0.95,
+                kind="swd_hdr",
+                block_indices=[idx],
+                designators=list(blk.designators),
+            )
+        elif blk.kind == "encoder_hdr":
             slot = LayoutSlot(
                 slot_id=f"encoder_{idx}",
                 title="旋转编码器接口",
@@ -928,6 +1079,25 @@ def plan_layout_slots(blocks: list[SynthBlock], *, mcu: str = "esp32-wroom-32") 
                 min_width=165,
                 weight=0.85,
                 kind="led",
+                block_indices=[idx],
+                designators=list(blk.designators),
+            )
+        elif blk.kind == "actuator_driver":
+            sig = blk.signals.get("CTRL", "LOAD")
+            title = "蜂鸣器三极管驱动" if any(k in sig.upper() for k in ("BUZZER", "BEEP")) else (
+                "继电器三极管驱动" if "RELAY" in sig.upper() else "NPN 负载驱动电路"
+            )
+            slot = LayoutSlot(
+                slot_id=f"driver_{idx}",
+                title=title,
+                row=1,
+                min_x=0,
+                min_y=row1_y0,
+                max_x=0,
+                max_y=row1_y1,
+                min_width=180,
+                weight=0.95,
+                kind="actuator_driver",
                 block_indices=[idx],
                 designators=list(blk.designators),
             )
@@ -976,6 +1146,71 @@ def plan_layout_slots(blocks: list[SynthBlock], *, mcu: str = "esp32-wroom-32") 
                 kind="spi_hdr",
                 block_indices=[idx],
                 designators=list(blk.designators),
+            )
+        elif blk.kind == "swd_hdr":
+            j = blk.designators[0]
+            pins = [
+                add_ep("3V3", j, "1", "3V3"),
+                add_ep("GND", j, "2", "GND"),
+                add_ep("SWDIO", j, "3", "SWDIO"),
+                add_ep("SWCLK", j, "4", "SWCLK"),
+            ]
+            components.append(
+                ComponentIR(
+                    designator=j,
+                    name=blk.label,
+                    device="HDR-M_2.54_1x4P",
+                    value="4P",
+                    footprint="HDR-TH_4P",
+                    role="connector",
+                    properties={"Supplier Part": LCSC_PARTS["HDR_4P"]},
+                    pins=pins,
+                )
+            )
+        elif blk.kind == "actuator_driver":
+            r_des, q_des, h_des = blk.designators
+            ctrl = blk.signals["CTRL"]
+            base_net = f"{q_des}_BASE"
+            col_net = f"{q_des}_COLL"
+            components.append(
+                ComponentIR(
+                    designator=r_des,
+                    name="1kOhm",
+                    device="0805W8F1001T5E",
+                    value="1kOhm",
+                    footprint="R0805",
+                    role="passive",
+                    properties={"Supplier Part": LCSC_PARTS["RES_1K_0805"]},
+                    pins=[add_ep(ctrl, r_des, "2", "2"), add_ep(base_net, r_des, "1", "1")],
+                )
+            )
+            components.append(
+                ComponentIR(
+                    designator=q_des,
+                    name="S8050",
+                    device="S8050",
+                    value="S8050",
+                    footprint="SOT-23",
+                    role="transistor",
+                    properties={"Supplier Part": LCSC_PARTS["NPN_S8050"]},
+                    pins=[
+                        add_ep(base_net, q_des, "1", "B"),
+                        add_ep("GND", q_des, "2", "E"),
+                        add_ep(col_net, q_des, "3", "C"),
+                    ],
+                )
+            )
+            components.append(
+                ComponentIR(
+                    designator=h_des,
+                    name=blk.label,
+                    device="B2B-PH-K-S(LF)(SN)",
+                    value="2P",
+                    footprint="HDR-TH_2P",
+                    role="connector",
+                    properties={"Supplier Part": LCSC_PARTS["HDR_2P"]},
+                    pins=[add_ep("3V3", h_des, "1", "1"), add_ep(col_net, h_des, "2", "2")],
+                )
             )
         elif blk.kind == "adc_divider":
             slot = LayoutSlot(
@@ -1319,8 +1554,11 @@ for (const slot of SPEC.slots) {{
     queueJunctionWire([[midCapX, busBotY], [midCapX, busBotY - 20]]);
     await addFlag('Ground', 'GND', midCapX, busBotY - 20, 0);
 
-    // Vertical EN Reset RC: R1 directly above C3, horizontal T-tap rightwards -> crisp outward ESP_EN (zero label on wire!)
-    const rEn = await addPart(SPEC.lcsc.RES_100K_0805, 'R1', rcX, capY + 40, 90);
+    // Vertical Reset RC: R1 directly above C3, horizontal T-tap rightwards -> crisp outward reset NetLabel (zero label on wire!)
+    const mcuLow = String(SPEC.mcu || 'esp32').toLowerCase();
+    const resetNet = mcuLow.startsWith('esp32') ? 'ESP_EN' : (mcuLow.startsWith('stm32') ? 'NRST' : 'MCU_RUN');
+    const resetRLcsc = mcuLow.startsWith('esp32') ? SPEC.lcsc.RES_100K_0805 : SPEC.lcsc.RES_10K_0805;
+    const rEn = await addPart(resetRLcsc, 'R1', rcX, capY + 40, 90);
     const cEn = await addPart(SPEC.lcsc.CAP_100NF_0805, 'C3', rcX, capY - 40, 90);
     const rTop = rEn.pins.reduce((a, b) => (a.y >= b.y ? a : b));
     const rBot = rEn.pins.reduce((a, b) => (a.y < b.y ? a : b));
@@ -1332,59 +1570,88 @@ for (const slot of SPEC.slots) {{
     await addFlag('Power', '3V3', rTop.x, rTop.y + 20, 0);
     queueJunctionWire([[rBot.x, rBot.y], [cTop.x, cTop.y]]);
     queueJunctionWire([[rcX, midY], [rcX + 25, midY]]);
-    queuePostJunctionLabel('ESP_EN', rcX + 25, midY, rightAlignMode);
+    queuePostJunctionLabel(resetNet, rcX + 25, midY, rightAlignMode);
     await addWire([[cBot.x, cBot.y], [cBot.x, cBot.y - 20]]);
     await addFlag('Ground', 'GND', cBot.x, cBot.y - 20, 0);
   }} else if (slot.kind === 'mcu_core') {{
-    // Center ESP32-WROOM-32E inside its Row 1 slot with zero-crossing standard Power/GND symbols!
+    const mcuLow = String(SPEC.mcu || 'esp32').toLowerCase();
     const u1X = snap10(cx);
     const u1Y = snap10(slot.min_y + 140);
-    const u1 = await addPart(SPEC.lcsc.ESP32_WROOM_32E, 'U1', u1X, u1Y, 0);
 
-    const p1 = u1.byNum['1'];
-    const p2 = u1.byNum['2'];
-    const p3 = u1.byNum['3'];
-    const p15 = u1.byNum['15'];
-    const p38 = u1.byNum['38'];
-    const p39 = u1.byNum['39'];
+    if (mcuLow.startsWith('esp32')) {{
+      // Center ESP32-WROOM-32E inside its Row 1 slot with zero-crossing standard Power/GND symbols!
+      const u1 = await addPart(SPEC.lcsc.ESP32_WROOM_32E, 'U1', u1X, u1Y, 0);
+      const p1 = u1.byNum['1'];
+      const p2 = u1.byNum['2'];
+      const p3 = u1.byNum['3'];
+      const p15 = u1.byNum['15'];
+      const p38 = u1.byNum['38'];
+      const p39 = u1.byNum['39'];
 
-    // Shared Top GND Bus (Pin 1 + Pin 39 + Pin 38 -> ONE standard Ground symbol clear above Pin 37!)
-    const topGndY = snap5(p39.y + 10);
-    const gndDropX = snap5(p38.x + 40);
-    queueJunctionWire([[p1.x, p1.y], [p1.x - 20, p1.y], [p1.x - 20, topGndY], [gndDropX, topGndY], [gndDropX, topGndY - 10]]);
-    queueJunctionWire([[p39.x, p39.y], [p39.x, topGndY]]);
-    queueJunctionWire([[p38.x, p38.y], [p38.x + 20, p38.y], [p38.x + 20, topGndY]]);
-    await addFlag('Ground', 'GND', gndDropX, topGndY - 10, 0);
+      // Shared Top GND Bus (Pin 1 + Pin 39 + Pin 38 -> ONE standard Ground symbol clear above Pin 37!)
+      const topGndY = snap5(p39.y + 10);
+      const gndDropX = snap5(p38.x + 40);
+      queueJunctionWire([[p1.x, p1.y], [p1.x - 20, p1.y], [p1.x - 20, topGndY], [gndDropX, topGndY], [gndDropX, topGndY - 10]]);
+      queueJunctionWire([[p39.x, p39.y], [p39.x, topGndY]]);
+      queueJunctionWire([[p38.x, p38.y], [p38.x + 20, p38.y], [p38.x + 20, topGndY]]);
+      await addFlag('Ground', 'GND', gndDropX, topGndY - 10, 0);
 
-    // Pin 2 (3V3): route left 40u (clear of Pin 1's vertical riser at -20u) -> UP to standard 3V3 Power T-bar!
-    await addWire([[p2.x, p2.y], [p2.x - 40, p2.y], [p2.x - 40, topGndY]]);
-    await addFlag('Power', '3V3', p2.x - 40, topGndY, 0);
+      // Pin 2 (3V3): route left 40u (clear of Pin 1's vertical riser at -20u) -> UP to standard 3V3 Power T-bar!
+      await addWire([[p2.x, p2.y], [p2.x - 40, p2.y], [p2.x - 40, topGndY]]);
+      await addFlag('Power', '3V3', p2.x - 40, topGndY, 0);
 
-    // Pin 3 (EN): clean outward ESP_EN stub
-    await stubPin(p3, 'ESP_EN');
+      await stubPin(p3, 'ESP_EN');
 
-    // Pin 15 (GND): direct Ground symbol if GPIO13 (Pin 16) is unused; otherwise clean outward GND stub
-    if (!SPEC.pinMap['GPIO13']) {{
-      await addWire([[p15.x, p15.y], [p15.x - 20, p15.y], [p15.x - 20, p15.y - 15]]);
-      await addFlag('Ground', 'GND', p15.x - 20, p15.y - 15, 0);
-    }} else {{
-      await stubPin(p15, 'GND');
-    }}
-
-    const handledFixed = new Set(['1', '2', '3', '15', '38', '39']);
-    for (const pin of u1.pins) {{
-      if (handledFixed.has(String(pin.pinNumber))) continue;
-      const gpio = normalizePinGpio(pin.pinName);
-      const sigNet = gpio ? SPEC.pinMap[gpio] : '';
-      if (sigNet) {{
-        await stubPin(pin, sigNet);
+      if (!SPEC.pinMap['GPIO13']) {{
+        await addWire([[p15.x, p15.y], [p15.x - 20, p15.y], [p15.x - 20, p15.y - 15]]);
+        await addFlag('Ground', 'GND', p15.x - 20, p15.y - 15, 0);
       }} else {{
-        await eda.sch_SourcePin.setNoConnect({{
-          ...identity,
-          primitiveId: u1.primitiveId,
-          pinId: pin.pinId,
-          noConnect: true,
-        }});
+        await stubPin(p15, 'GND');
+      }}
+
+      const handledFixed = new Set(['1', '2', '3', '15', '38', '39']);
+      for (const pin of u1.pins) {{
+        if (handledFixed.has(String(pin.pinNumber))) continue;
+        const gpio = normalizePinGpio(pin.pinName);
+        const sigNet = gpio ? SPEC.pinMap[gpio] : '';
+        if (sigNet) {{
+          await stubPin(pin, sigNet);
+        }} else {{
+          await eda.sch_SourcePin.setNoConnect({{
+            ...identity,
+            primitiveId: u1.primitiveId,
+            pinId: pin.pinId,
+            noConnect: true,
+          }});
+        }}
+      }}
+    }} else {{
+      // Generic multi-MCU core handler (STM32F103C8T6 LQFP-48 / RP2040 QFN-56) using semantic pin-name resolution
+      const mcuLcsc = mcuLow.startsWith('stm32') ? SPEC.lcsc.STM32F103C8T6 : SPEC.lcsc.RP2040;
+      const resetNet = mcuLow.startsWith('stm32') ? 'NRST' : 'MCU_RUN';
+      const u1 = await addPart(mcuLcsc, 'U1', u1X, u1Y, 0);
+      for (const pin of u1.pins) {{
+        const pname = String(pin.pinName || '').toUpperCase().trim();
+        const gpio = normalizePinGpio(pname);
+        let net = gpio ? SPEC.pinMap[gpio] : '';
+        if (!net) {{
+          if (/^(VDD|VDDA|VBAT|IOVDD|DVDD|ADC_AVDD|USB_VDD|VREG_IN|3V3)/.test(pname)) net = '3V3';
+          else if (/^(VSS|VSSA|GND|EP)/.test(pname)) net = 'GND';
+          else if (/^(NRST|RESET|RUN)$/.test(pname)) net = resetNet;
+          else if (pname.includes('SWDIO') || pname === 'PA13') net = 'SWDIO';
+          else if (pname.includes('SWCLK') || pname === 'PA14') net = 'SWCLK';
+          else if (pname === 'BOOT0') net = 'GND';
+        }}
+        if (net) {{
+          await stubPin(pin, net);
+        }} else {{
+          await eda.sch_SourcePin.setNoConnect({{
+            ...identity,
+            primitiveId: u1.primitiveId,
+            pinId: pin.pinId,
+            noConnect: true,
+          }});
+        }}
       }}
     }}
   }} else if (slot.kind === 'i2c_bme280_bus') {{
@@ -1536,6 +1803,51 @@ for (const slot of SPEC.slots) {{
     await addWire([[rBot.x, rBot.y], [ledPos.x, ledPos.y]]);
     await addWire([[ledNeg.x, ledNeg.y], [ledNeg.x, ledNeg.y - 25]]);
     await addFlag('Ground', 'GND', ledNeg.x, ledNeg.y - 25, 0);
+  }} else if (slot.kind === 'swd_hdr') {{
+    // 4-Pin SWD Debug Header (3V3 T-bar UP, GND, SWDIO, SWCLK)
+    const blk = SPEC.blocks[slot.block_indices[0]];
+    const jX = snap10(cx + 30);
+    const jY = snap5Odd(cy);
+    const j = await addPart(SPEC.lcsc.HDR_4P, blk.designators[0], jX, jY, 0);
+    const p1 = j.byNum['1'];
+    await addWire([[p1.x, p1.y], [p1.x - 20, p1.y], [p1.x - 20, p1.y + 25]]);
+    await addFlag('Power', '3V3', p1.x - 20, p1.y + 25, 0);
+    await stubPin(j.byNum['2'], 'GND');
+    await stubPin(j.byNum['3'], 'SWDIO');
+    await stubPin(j.byNum['4'], 'SWCLK');
+  }} else if (slot.kind === 'actuator_driver') {{
+    // Textbook Compact NPN S8050 Low-Side Driver (CTRL -> R_base -> Q_npn -> H_load -> 3V3 / GND, 0 crossings!)
+    const blk = SPEC.blocks[slot.block_indices[0]];
+    const [rDes, qDes, hDes] = blk.designators;
+    const baseX = snap10(slot.min_x + 20);
+    const qX = snap5(baseX + 45);
+    const qY = snap10(cy - 35);
+    const rPart = await addPart(SPEC.lcsc.RES_1K_0805, rDes, baseX, qY + 20, 90);
+    const qPart = await addPart(SPEC.lcsc.NPN_S8050, qDes, qX, qY, 0);
+    const hPart = await addPart(SPEC.lcsc.HDR_2P, hDes, qX + 20, qY + 50, 0);
+
+    const rTop = rPart.pins.reduce((a, b) => (a.y >= b.y ? a : b));
+    const rBot = rPart.pins.reduce((a, b) => (a.y < b.y ? a : b));
+    const qB = qPart.byNum['1'];
+    const qE = qPart.byNum['2'];
+    const qC = qPart.byNum['3'];
+    const h1 = hPart.byNum['1'];
+    const h2 = hPart.byNum['2'];
+
+    // CTRL signal enters top of R_base via crisp L-tap clear of 3V3 T-bar on right
+    const ctrlY = snap5(slot.max_y - 40);
+    await addWire([[rTop.x, rTop.y], [rTop.x, ctrlY], [rTop.x + 15, ctrlY]]);
+    await addLabel(blk.signals.CTRL, rTop.x + 15, ctrlY, rightAlignMode);
+    // R_base bottom -> Q1 Base
+    await addWire([[rBot.x, rBot.y], [rBot.x, qB.y], [qB.x, qB.y]]);
+    // Q1 Emitter -> GND symbol (clear above slot.min_y)
+    await addWire([[qE.x, qE.y], [qE.x, qE.y - 20]]);
+    await addFlag('Ground', 'GND', qE.x, qE.y - 20, 0);
+    // Q1 Collector -> H_load Pin 2 (low-side switch)
+    await addWire([[qC.x, qC.y], [h2.x, qC.y], [h2.x, h2.y]]);
+    // H_load Pin 1 -> 3V3 Power T-bar on right (clear of CTRL text)
+    await addWire([[h1.x, h1.y], [h1.x + 15, h1.y], [h1.x + 15, ctrlY + 5]]);
+    await addFlag('Power', '3V3', h1.x + 15, ctrlY + 5, 0);
   }} else if (slot.kind === 'gpio_hdr') {{
     // 2P Header (Buzzer / Relay / GPIO): Pin 1 outward signal stub, Pin 2 down to real Ground symbol clear of Name text!
     const blk = SPEC.blocks[slot.block_indices[0]];
@@ -1743,7 +2055,7 @@ def synthesize_schematic_from_firmware(
         wifi_enabled=wifi_enabled,
         auto_fix_pins=auto_fix_pins,
     )
-    blocks = _plan_blocks(safe_signals, fw_hint)
+    blocks = _plan_blocks(safe_signals, fw_hint, mcu=resolved_mcu)
 
     target_ir = _build_target_ir(
         resolved_name,

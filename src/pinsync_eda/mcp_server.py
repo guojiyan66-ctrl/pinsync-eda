@@ -1,0 +1,481 @@
+"""Zero-dependency native stdio MCP (Model Context Protocol) server for PinSync-EDA.
+
+Exposes all PinSync-EDA capabilities (`doctor`, `extract`, `lint`, `diff`,
+`gen-bsp`, `agent-fix`, `synth-sch`, `tidy`) as standard MCP tools over stdio
+JSON-RPC 2.0, supporting both `Content-Length` framing and newline-delimited
+JSON messages so any MCP client (Antigravity, Claude Code, Codex, Cursor, Trae)
+can connect with `pinsync mcp`.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+import sys
+import tempfile
+from typing import Any, BinaryIO
+
+from pinsync_eda import __version__
+from pinsync_eda.agent_loop import run_agent_fix
+from pinsync_eda.bsp_gen import detect_arduino_cli, generate_bsp
+from pinsync_eda.diff_engine import apply_firmware_pin_fixes, diff_schematic_and_firmware
+from pinsync_eda.extractors import (
+    extract_eprj3,
+    extract_live_session,
+    list_live_sessions,
+    parse_protel2_netlist,
+)
+from pinsync_eda.extractors.lceda_cli import _run_cli, detect_eda_binary
+from pinsync_eda.ir import HardwareIR
+from pinsync_eda.linter import lint_hardware_ir
+from pinsync_eda.synth_sch import synthesize_schematic_from_firmware
+from pinsync_eda.tidy_sch import tidy_live_schematic
+
+MCP_PROTOCOL_VERSION = "2024-11-05"
+
+TOOL_DEFINITIONS: list[dict[str, Any]] = [
+    {
+        "name": "pinsync_doctor",
+        "description": "Probe local JLCEDA / EasyEDA Pro CLI status, active editor windows/sessions, and arduino-cli toolchain availability.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {},
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "pinsync_extract",
+        "description": "Extract canonical Hardware IR JSON from an offline .eprj3 folder, Protel2 .net file, or a live running JLCEDA Pro window.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "source": {"type": "string", "description": "Path to .eprj3 folder, .net netlist, or .json IR"},
+                "live": {"type": "boolean", "description": "Extract directly from a running JLCEDA Pro session"},
+                "session": {"type": "string", "description": "Optional explicit JLCEDA Pro sessionId"},
+                "project": {"type": "string", "description": "Optional project title filter when multiple windows are open"},
+                "page": {"type": "string", "description": "Optional schematic page name filter for multi-sheet projects"},
+                "out": {"type": "string", "description": "Optional file path to save the extracted IR JSON"},
+            },
+        },
+    },
+    {
+        "name": "pinsync_lint",
+        "description": "Run deterministic MCU pin & electrical constraint checks (ESP32, STM32F103, RP2040): input-only output misuse, strapping boot traps, flash pin conflicts, ADC2/Wi-Fi conflicts, missing I2C pull-ups.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "source": {"type": "string", "description": "Path to Hardware IR .json, .eprj3 folder, or .net file"},
+                "live": {"type": "boolean", "description": "Extract live from JLCEDA Pro before linting"},
+                "session": {"type": "string"},
+                "project": {"type": "string"},
+                "page": {"type": "string"},
+                "mcu": {"type": "string", "description": "Target MCU ruleset: esp32-wroom-32, stm32f103c8t6, or rp2040"},
+                "wifi": {"type": "boolean", "description": "Treat Wi-Fi/BLE as active (escalates ESP32 ADC2 usage to ERROR)"},
+                "strict_i2c": {"type": "boolean", "description": "Require explicit I2C pull-up resistors even for breakout modules"},
+            },
+        },
+    },
+    {
+        "name": "pinsync_diff",
+        "description": "Bidirectionally diff a JLCEDA schematic against embedded firmware source (.ino/.h/.c/.cpp), pinpointing PIN_SWAP and PIN_MISMATCH lines and optionally auto-patching firmware.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "source": {"type": "string"},
+                "live": {"type": "boolean"},
+                "session": {"type": "string"},
+                "project": {"type": "string"},
+                "firmware": {"type": "string", "description": "Path to firmware file or directory"},
+                "fix": {"type": "boolean", "description": "Automatically patch mismatched firmware pins and re-verify"},
+                "report_unmapped": {"type": "boolean"},
+            },
+            "required": ["firmware"],
+        },
+    },
+    {
+        "name": "pinsync_gen_bsp",
+        "description": "Generate compilable board_pins.h + bring-up self-test firmware from a schematic and optionally verify compilation with arduino-cli.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "source": {"type": "string"},
+                "live": {"type": "boolean"},
+                "session": {"type": "string"},
+                "project": {"type": "string"},
+                "out": {"type": "string", "description": "Output directory for generated BSP & sketch"},
+                "mcu": {"type": "string"},
+                "verify": {"type": "boolean", "description": "Run real arduino-cli compile check"},
+                "fqbn": {"type": "string", "description": "Arduino board FQBN (default esp32:esp32:esp32)"},
+            },
+            "required": ["out"],
+        },
+    },
+    {
+        "name": "pinsync_agent_fix",
+        "description": "Run closed-loop deterministic + AI self-healing: diagnose MCU hazards, generate verified JLCEDA Source API ECO script, patch firmware, optionally apply live ECO and compile-verify BSP.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "source": {"type": "string"},
+                "live": {"type": "boolean"},
+                "session": {"type": "string"},
+                "project": {"type": "string"},
+                "firmware": {"type": "string"},
+                "out": {"type": "string"},
+                "mcu": {"type": "string"},
+                "wifi": {"type": "boolean"},
+                "apply_live_eco": {"type": "boolean"},
+                "verify_bsp": {"type": "boolean"},
+            },
+            "required": ["out"],
+        },
+    },
+    {
+        "name": "pinsync_synth_sch",
+        "description": "Code-to-Schematic synthesizer: turn embedded firmware pin definitions (ESP32, STM32F103, RP2040) into a 0-DRC, dynamic two-row A4 grid JLCEDA Pro schematic with modular dashed frames and standard power/GND symbols.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "firmware": {"type": "string", "description": "Path to firmware file or directory"},
+                "out": {"type": "string", "description": "Output directory for IR, builder JS, and report"},
+                "name": {"type": "string", "description": "Optional project name"},
+                "mcu": {"type": "string", "description": "Optional MCU override (esp32-wroom-32, stm32f103c8t6, rp2040)"},
+                "wifi": {"type": "boolean"},
+                "auto_fix_pins": {"type": "boolean", "description": "Auto-remap unsafe firmware GPIOs (default true)"},
+                "apply_live": {"type": "boolean", "description": "Execute directly in running JLCEDA Pro and verify 0 DRC"},
+                "session": {"type": "string"},
+                "project": {"type": "string"},
+                "current_project": {"type": "boolean", "description": "Draw into currently open project instead of creating a new one"},
+            },
+            "required": ["firmware", "out"],
+        },
+    },
+    {
+        "name": "pinsync_tidy",
+        "description": "Audit and auto-optimize a live JLCEDA Pro schematic (anti-overlap outward labels, zero crossings, modular dashed framing, optional --relayout full grid reorganization) with mathematical before/after netlist equivalence proof.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "out": {"type": "string", "description": "Output directory for reports, screenshots, and IR equivalence diff"},
+                "session": {"type": "string"},
+                "project": {"type": "string"},
+                "page": {"type": "string", "description": "Optional schematic page name (or 'all' for multi-sheet projects)"},
+                "relayout": {"type": "boolean", "description": "Reorganize components onto a clean two-row A4 modular grid while preserving 100% electrical equivalence"},
+            },
+            "required": ["out"],
+        },
+    },
+]
+
+
+def _load_ir(args: dict[str, Any]) -> HardwareIR:
+    live = bool(args.get("live", False))
+    source = args.get("source")
+    session = args.get("session")
+    project = args.get("project")
+    page = args.get("page")
+    if live:
+        return extract_live_session(
+            session_id=session,
+            project_path=source,
+            project_hint=project,
+            page_name=page,
+        )
+    if not source:
+        raise ValueError("Either 'source' or 'live=true' is required.")
+    src_path = Path(str(source))
+    if src_path.is_file() and src_path.suffix.lower() == ".json":
+        return HardwareIR.load(src_path)
+    if src_path.is_file() and src_path.suffix.lower() == ".net":
+        return parse_protel2_netlist(src_path)
+    return extract_eprj3(src_path)
+
+
+def dispatch_tool(name: str, arguments: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Execute one PinSync MCP tool and return a JSON-serializable result dict."""
+    args = arguments or {}
+
+    if name == "pinsync_doctor":
+        binary = detect_eda_binary()
+        arduino_cli, arduino_cfg = detect_arduino_cli()
+        payload: dict[str, Any] = {
+            "pinsyncVersion": __version__,
+            "python": sys.version.split()[0],
+            "edaBinary": binary,
+            "arduinoCli": arduino_cli,
+            "arduinoConfig": arduino_cfg,
+        }
+        if binary:
+            try:
+                payload["edaDoctor"] = _run_cli(binary, ["doctor"], timeout=15)
+                payload["edaMode"] = _run_cli(binary, ["mode", "query"], timeout=15)
+                sessions = list_live_sessions(binary, alive_only=True)
+                payload["edaSessions"] = [
+                    {
+                        "sessionId": s.get("sessionId"),
+                        "renderId": s.get("renderId"),
+                        "origin": s.get("origin"),
+                        "title": s.get("title"),
+                        "mode": s.get("mode"),
+                    }
+                    for s in sessions
+                ]
+            except Exception as exc:  # pragma: no cover - defensive runtime guard
+                payload["edaDoctorError"] = str(exc)
+        return payload
+
+    if name == "pinsync_extract":
+        ir = _load_ir(args)
+        saved = ""
+        if args.get("out"):
+            saved = str(ir.save(args["out"])).replace("\\", "/")
+        return {
+            "ok": True,
+            "output": saved,
+            "projectName": ir.project_name,
+            "sourceKind": ir.source_kind,
+            "components": len(ir.components),
+            "nets": len(ir.nets),
+            "diagnostics": [d.to_dict() for d in ir.diagnostics],
+            "metadata": ir.metadata,
+            "ir": ir.to_dict() if not saved else None,
+        }
+
+    if name == "pinsync_lint":
+        ir = _load_ir(args)
+        result = lint_hardware_ir(
+            ir,
+            mcu=args.get("mcu"),
+            wifi_enabled=bool(args.get("wifi", False)),
+            strict_i2c_pullup=bool(args.get("strict_i2c", False)),
+        )
+        return result.to_dict()
+
+    if name == "pinsync_diff":
+        fw = args.get("firmware")
+        if not fw:
+            raise ValueError("'firmware' is required.")
+        ir = _load_ir(args)
+        result = diff_schematic_and_firmware(
+            ir,
+            fw,
+            report_unmapped_schematic=bool(args.get("report_unmapped", False)),
+        )
+        applied_fixes: list[dict[str, str]] = []
+        if args.get("fix") and not result.passed:
+            applied_fixes = apply_firmware_pin_fixes(result, fw)
+            result = diff_schematic_and_firmware(
+                ir,
+                fw,
+                report_unmapped_schematic=bool(args.get("report_unmapped", False)),
+            )
+        payload = result.to_dict()
+        if applied_fixes:
+            payload["applied_fixes"] = applied_fixes
+        return payload
+
+    if name == "pinsync_gen_bsp":
+        out = args.get("out")
+        if not out:
+            raise ValueError("'out' is required.")
+        ir = _load_ir(args)
+        result = generate_bsp(
+            ir,
+            out,
+            mcu=args.get("mcu"),
+            verify=bool(args.get("verify", False)),
+            fqbn=str(args.get("fqbn") or "esp32:esp32:esp32"),
+        )
+        return result.to_dict()
+
+    if name == "pinsync_agent_fix":
+        out = args.get("out")
+        if not out:
+            raise ValueError("'out' is required.")
+        ir = _load_ir(args)
+        report = run_agent_fix(
+            ir,
+            out_dir=out,
+            mcu=args.get("mcu"),
+            firmware_path=args.get("firmware"),
+            wifi_enabled=bool(args.get("wifi", False)),
+            provider=None,
+            apply_live_eco=bool(args.get("apply_live_eco", False)),
+            live_session_id=args.get("session"),
+            project_hint=args.get("project"),
+            verify_bsp=bool(args.get("verify_bsp", False)),
+        )
+        return report.to_dict()
+
+    if name == "pinsync_synth_sch":
+        fw = args.get("firmware")
+        out = args.get("out")
+        if not fw or not out:
+            raise ValueError("'firmware' and 'out' are required.")
+        report = synthesize_schematic_from_firmware(
+            fw,
+            out_dir=out,
+            project_name=args.get("name"),
+            mcu=args.get("mcu"),
+            wifi_enabled=bool(args.get("wifi", False)),
+            auto_fix_pins=bool(args.get("auto_fix_pins", True)),
+            apply_live=bool(args.get("apply_live", False)),
+            session_id=args.get("session"),
+            project_hint=args.get("project"),
+            create_new_project=not bool(args.get("current_project", False)),
+        )
+        return report.to_dict()
+
+    if name == "pinsync_tidy":
+        out = args.get("out") or str(Path(tempfile.mkdtemp(prefix="pinsync_tidy_")))
+        report = tidy_live_schematic(
+            out_dir=out,
+            session_id=args.get("session"),
+            project_hint=args.get("project"),
+            page_name=args.get("page"),
+            relayout=bool(args.get("relayout", False)),
+        )
+        return report.to_dict()
+
+    raise ValueError(f"Unknown PinSync MCP tool: {name}")
+
+
+def handle_jsonrpc_message(msg: dict[str, Any]) -> dict[str, Any] | None:
+    """Handle one decoded JSON-RPC 2.0 request/notification and return response dict (or None for notifications)."""
+    method = msg.get("method")
+    req_id = msg.get("id")
+    params = msg.get("params") or {}
+
+    # Notifications have no `id` and must not produce a response
+    if req_id is None and method in ("notifications/initialized", "notifications/cancelled"):
+        return None
+
+    if method == "initialize":
+        client_ver = str(params.get("protocolVersion") or MCP_PROTOCOL_VERSION)
+        return {
+            "jsonrpc": "2.0",
+            "id": req_id,
+            "result": {
+                "protocolVersion": client_ver,
+                "capabilities": {"tools": {"listChanged": False}},
+                "serverInfo": {
+                    "name": "pinsync-eda",
+                    "version": __version__,
+                },
+            },
+        }
+
+    if method == "ping":
+        return {"jsonrpc": "2.0", "id": req_id, "result": {}}
+
+    if method == "tools/list":
+        return {
+            "jsonrpc": "2.0",
+            "id": req_id,
+            "result": {"tools": TOOL_DEFINITIONS},
+        }
+
+    if method == "tools/call":
+        tool_name = str(params.get("name") or "")
+        tool_args = params.get("arguments") or {}
+        try:
+            data = dispatch_tool(tool_name, tool_args)
+            return {
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "result": {
+                    "content": [
+                        {
+                            "type": "text",
+                            "text": json.dumps(data, ensure_ascii=False, indent=2),
+                        }
+                    ],
+                    "structuredContent": data,
+                    "isError": False,
+                },
+            }
+        except Exception as exc:
+            return {
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "result": {
+                    "content": [{"type": "text", "text": f"Error: {exc}"}],
+                    "isError": True,
+                },
+            }
+
+    if req_id is None:
+        return None
+
+    return {
+        "jsonrpc": "2.0",
+        "id": req_id,
+        "error": {"code": -32601, "message": f"Method not found: {method}"},
+    }
+
+
+def _read_message(stream: BinaryIO) -> tuple[dict[str, Any] | None, str]:
+    """Read one JSON-RPC message supporting both Content-Length framing and NDJSON."""
+    while True:
+        line = stream.readline()
+        if not line:
+            return None, "ndjson"
+        stripped = line.strip()
+        if not stripped:
+            continue
+        if stripped.startswith(b"{"):
+            return json.loads(stripped.decode("utf-8")), "ndjson"
+        # Header-framed Content-Length message (LSP / MCP stdio)
+        headers: dict[str, str] = {}
+        cur = line
+        while cur and cur.strip():
+            decoded = cur.decode("ascii", errors="ignore")
+            if ":" in decoded:
+                k, v = decoded.split(":", 1)
+                headers[k.strip().lower()] = v.strip()
+            cur = stream.readline()
+        length = int(headers.get("content-length", "0"))
+        if length <= 0:
+            continue
+        body = stream.read(length)
+        if not body:
+            return None, "framed"
+        return json.loads(body.decode("utf-8")), "framed"
+
+
+def _write_message(stream: BinaryIO, payload: dict[str, Any], mode: str) -> None:
+    encoded = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    if mode == "framed":
+        header = f"Content-Length: {len(encoded)}\r\n\r\n".encode("ascii")
+        stream.write(header + encoded)
+    else:
+        stream.write(encoded + b"\n")
+    stream.flush()
+
+
+def serve_stdio(
+    in_stream: BinaryIO | None = None,
+    out_stream: BinaryIO | None = None,
+) -> int:
+    """Run the PinSync-EDA MCP server loop over stdio until EOF."""
+    stdin_bin = in_stream or sys.stdin.buffer
+    stdout_bin = out_stream or sys.stdout.buffer
+    while True:
+        try:
+            msg, mode = _read_message(stdin_bin)
+        except json.JSONDecodeError as exc:
+            _write_message(
+                stdout_bin,
+                {
+                    "jsonrpc": "2.0",
+                    "id": None,
+                    "error": {"code": -32700, "message": f"Parse error: {exc}"},
+                },
+                "ndjson",
+            )
+            continue
+        if msg is None:
+            return 0
+        resp = handle_jsonrpc_message(msg)
+        if resp is not None:
+            _write_message(stdout_bin, resp, mode)
