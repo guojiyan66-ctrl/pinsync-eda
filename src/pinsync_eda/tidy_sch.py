@@ -826,6 +826,32 @@ async function drawModularCircuitFrames() {
       }
     }
 
+    // Pass C: Merge adjacent small power/interface sub-clusters (<= 2 parts, no active IC U*)
+    // sharing a non-GND power rail (e.g., {J2, C2} + {SW1} both on VBAT -> Battery Interface & Power Switch)
+    mergedAny = true;
+    while (mergedAny) {
+      mergedAny = false;
+      let bestPair = null;
+      const isPowerInterfaceCluster = (cl) =>
+        cl.partIds.length <= 2 &&
+        cl.partIds.every((pid) => !/^U\d+$/i.test(partInfo.get(pid).designator));
+      for (let i = 0; i < clusters.length; i += 1) {
+        if (!isPowerInterfaceCluster(clusters[i])) continue;
+        for (let j = i + 1; j < clusters.length; j += 1) {
+          if (!isPowerInterfaceCluster(clusters[j])) continue;
+          if (!sharesPower(clusters[i], clusters[j])) continue;
+          const dist = boxGap(clusterBox(clusters[i]), clusterBox(clusters[j]));
+          if (dist > 180) continue;
+          if (!mergeSafe(i, j)) continue;
+          if (!bestPair || dist < bestPair.dist) bestPair = { i, j, dist };
+        }
+      }
+      if (bestPair) {
+        doMerge(bestPair.i, bestPair.j);
+        mergedAny = true;
+      }
+    }
+
     for (const cl of clusters) {
       cl.rawBox = clusterBox(cl);
       cl.designators = cl.partIds.map((pid) => partInfo.get(pid).designator).sort();
@@ -885,12 +911,13 @@ async function drawModularCircuitFrames() {
     return '功能电路模块';
   }
 
-  // Sort clusters in textbook reading order: left-to-right columns, top-to-bottom within columns
+  // Sort clusters in textbook reading order: top-to-bottom horizontal rows, left-to-right within each row
+  const maxTopY = Math.max(...clusters.map((c) => c.rawBox.maxY));
   clusters.sort((a, b) => {
-    const colA = Math.floor(a.rawBox.minX / 240);
-    const colB = Math.floor(b.rawBox.minX / 240);
-    if (colA !== colB) return colA - colB;
-    return b.rawBox.maxY - a.rawBox.maxY;
+    const rowA = Math.floor((maxTopY - a.rawBox.maxY + 40) / 200);
+    const rowB = Math.floor((maxTopY - b.rawBox.maxY + 40) / 200);
+    if (rowA !== rowB) return rowA - rowB;
+    return a.rawBox.minX - b.rawBox.minX;
   });
 
   // Compute padded frame boxes
@@ -906,22 +933,32 @@ async function drawModularCircuitFrames() {
     },
   }));
 
-  // Aesthetic grid alignment 1: align top edges of frames in the same visual row (within 25u)
+  // Aesthetic grid alignment 1: align top edges (and optionally bottom edges when level) of frames in the same horizontal row
   const topMaxY = Math.max(...frames.map((f) => f.box.maxY));
-  for (const f of frames) {
-    if (topMaxY - f.box.maxY <= 25) {
-      f.box.maxY = topMaxY;
+  const topRowFrames = frames.filter((f) => topMaxY - f.box.maxY <= 30);
+  for (const f of topRowFrames) {
+    f.box.maxY = topMaxY;
+  }
+  if (DRAFTING.alignRowHeights && topRowFrames.length >= 2) {
+    const sharedBotY = Math.min(...topRowFrames.map((f) => f.box.minY));
+    const maxSpread = Math.max(...topRowFrames.map((f) => f.box.minY)) - sharedBotY;
+    const lowerFrames = frames.filter((f) => !topRowFrames.includes(f));
+    const needTitleGap = titleFontSize + titleOffsetY + 12;
+    const clearOfLower = lowerFrames.every((lf) => sharedBotY >= lf.box.maxY + needTitleGap);
+    if (maxSpread <= 80 && clearOfLower) {
+      for (const f of topRowFrames) {
+        f.box.minY = sharedBotY;
+      }
     }
   }
 
-  // Aesthetic grid alignment 2: align left & right edges of vertically stacked frames in the same column
+  // Aesthetic grid alignment 2: align left & right edges of vertically stacked frames (including wide bottom rows spanning multiple columns)
   for (let i = 0; i < frames.length; i += 1) {
     for (let j = i + 1; j < frames.length; j += 1) {
       const a = frames[i].box;
       const b = frames[j].box;
-      // Vertically separated (stacked) and horizontally overlapping
       const vertSep = a.minY > b.maxY + 5 || b.minY > a.maxY + 5;
-      const horizOverlap = Math.min(a.maxX, b.maxX) - Math.max(a.minX, b.minX) > 100;
+      const horizOverlap = Math.min(a.maxX, b.maxX) - Math.max(a.minX, b.minX) > 80;
       if (!vertSep || !horizOverlap) continue;
       if (Math.abs(a.minX - b.minX) <= 50) {
         const sharedMinX = Math.min(a.minX, b.minX);

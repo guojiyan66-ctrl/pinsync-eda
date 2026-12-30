@@ -52,6 +52,13 @@ module_framing:
   title_bold: true
   title_offset_y: 5               # Vertical gap above top-left corner of dashed frame
   min_frame_gutter: 10            # Minimum gap between adjacent module frames (purely graphical, never moves electrical primitives)
+  align_row_heights: true         # Align both top and bottom edges of frames in the same horizontal row when visually level
+
+layout_topology:
+  signal_flow: "left_to_right"    # Inputs & power chain left-to-right; power rails top-down (power flags UP, GND flags DOWN)
+  zone_strategy: "top_power_chain_bottom_function"  # Power chain across upper row; main functional load in lower-left/center avoiding A4 title block
+  intra_module_wiring: "direct_wire_preferred"      # Prefer short direct orthogonal wires for tight intra-module loops (RC, PROG, LED drive); use NetLabels across modules
+  avoid_a4_title_block: true      # Keep components and module frames strictly clear of bottom-right A4 title block (X >= 460, Y <= 190)
 
 pin_hygiene:
   mark_unused_mcu_pins_no_connect: true

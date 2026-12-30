@@ -245,6 +245,7 @@ def get_drafting_params(
         "titleBold": bool(framing.get("title_bold", True)),
         "titleOffsetY": float(framing.get("title_offset_y", 5)),
         "minFrameGutter": float(framing.get("min_frame_gutter", 10)),
+        "alignRowHeights": bool(framing.get("align_row_heights", True)),
         "markUnusedMcuPinsNoConnect": bool(hygiene.get("mark_unused_mcu_pins_no_connect", True)),
         "removeOrphanWiresOnEco": bool(hygiene.get("remove_orphan_wires_and_labels_on_eco", True)),
     }

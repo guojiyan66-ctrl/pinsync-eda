@@ -136,6 +136,7 @@ class TestDynamicDraftingInjection(unittest.TestCase):
         self.assertEqual(params["titleColor"], "#1F4E79")
         self.assertEqual(params["titleFontSize"], 14)
         self.assertTrue(params["titleBold"])
+        self.assertTrue(params["alignRowHeights"])
 
     def test_all_three_js_generators_reflect_yaml_overrides(self) -> None:
         custom = {"charWidthUnits": 9.5, "minLeftStubLength": 70, "rightStubLength": 40}
