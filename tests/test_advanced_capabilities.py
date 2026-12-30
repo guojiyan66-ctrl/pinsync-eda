@@ -24,24 +24,18 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 
 class TestAdvancedCapabilities(unittest.TestCase):
     def test_stm32f103_synthesis_with_swd_and_npn_relay_driver(self) -> None:
+        fw = REPO_ROOT / "examples" / "case7_stm32_smart_controller" / "stm32_controller.h"
         with tempfile.TemporaryDirectory() as tmpdir:
-            fw = Path(tmpdir) / "stm32_node.h"
-            fw.write_text(
-                "// STM32F103C8T6 + BME280 + Relay + Status LED\n"
-                "#define I2C_SCL_PIN PB6\n"
-                "#define I2C_SDA_PIN PB7\n"
-                "#define RELAY_CTRL_PIN PA8\n"
-                "#define STATUS_LED_PIN PC13\n",
-                encoding="utf-8",
-            )
             rep = synthesize_schematic_from_firmware(fw, out_dir=Path(tmpdir) / "out", project_name="Stm32Node")
             self.assertTrue(rep.converged)
             self.assertEqual(rep.mcu, "stm32f103c8t6")
             self.assertEqual(rep.ir_lint_errors, 0)
+            self.assertEqual(rep.ir_lint_warnings, 0)
             kinds = [b.kind for b in rep.blocks]
             self.assertIn("swd_hdr", kinds)
             self.assertIn("actuator_driver", kinds)
             self.assertIn("i2c_bme280", kinds)
+            self.assertIn("i2c_oled_hdr", kinds)
             self.assertIn("led", kinds)
 
             ir = HardwareIR.load(rep.ir_path)

@@ -230,8 +230,15 @@ def lint_hardware_ir(
                 info = strapping[gpio] if isinstance(strapping[gpio], dict) else {}
                 sev = str(info.get("severity", "WARNING")).upper()
                 req = str(info.get("boot_requirement", "Boot strapping pin"))
+                # Do not warn when a debug pin (e.g. STM32 PA13/PA14) is wired to its intended SWD/JTAG debug net!
+                net_up = net.name.strip().upper()
+                is_intended_debug = (
+                    ("SWDIO" in req.upper() and any(k in net_up for k in ("SWDIO", "JTMS")))
+                    or ("SWCLK" in req.upper() and any(k in net_up for k in ("SWCLK", "JTCK")))
+                    or ("SWO" in req.upper() and "SWO" in net_up)
+                )
                 # Skip benign INFO-only pins unless driving external load
-                if sev in ("ERROR", "WARNING"):
+                if sev in ("ERROR", "WARNING") and not is_intended_debug:
                     findings.append(
                         DiagnosticIR(
                             code="MCU_STRAPPING_PIN_CONFLICT",

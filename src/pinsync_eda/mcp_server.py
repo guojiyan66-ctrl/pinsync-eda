@@ -9,6 +9,7 @@ can connect with `pinsync mcp`.
 
 from __future__ import annotations
 
+from dataclasses import asdict
 import json
 from pathlib import Path
 import sys
@@ -236,7 +237,7 @@ def dispatch_tool(name: str, arguments: dict[str, Any] | None = None) -> dict[st
             "sourceKind": ir.source_kind,
             "components": len(ir.components),
             "nets": len(ir.nets),
-            "diagnostics": [d.to_dict() for d in ir.diagnostics],
+            "diagnostics": [asdict(d) for d in ir.diagnostics],
             "metadata": ir.metadata,
             "ir": ir.to_dict() if not saved else None,
         }

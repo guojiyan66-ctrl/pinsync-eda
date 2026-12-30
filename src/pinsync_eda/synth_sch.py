@@ -1627,9 +1627,10 @@ for (const slot of SPEC.slots) {{
       }}
     }} else {{
       // Generic multi-MCU core handler (STM32F103C8T6 LQFP-48 / RP2040 QFN-56) using semantic pin-name resolution
+      // Lift center Y by +20u so taller LQFP-48/QFN-56 symbols + bottom part name stay cleanly inside Row 1 (Y: 470..790)
       const mcuLcsc = mcuLow.startsWith('stm32') ? SPEC.lcsc.STM32F103C8T6 : SPEC.lcsc.RP2040;
       const resetNet = mcuLow.startsWith('stm32') ? 'NRST' : 'MCU_RUN';
-      const u1 = await addPart(mcuLcsc, 'U1', u1X, u1Y, 0);
+      const u1 = await addPart(mcuLcsc, 'U1', u1X, snap10(slot.min_y + 160), 0);
       for (const pin of u1.pins) {{
         const pname = String(pin.pinName || '').toUpperCase().trim();
         const gpio = normalizePinGpio(pname);
@@ -1643,7 +1644,7 @@ for (const slot of SPEC.slots) {{
           else if (pname === 'BOOT0') net = 'GND';
         }}
         if (net) {{
-          await stubPin(pin, net);
+          await stubPin(pin, net, 20);
         }} else {{
           await eda.sch_SourcePin.setNoConnect({{
             ...identity,
