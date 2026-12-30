@@ -212,6 +212,7 @@ def get_drafting_params(
         "outwardNetLabelAlignment": bool(clearance.get("outward_netlabel_alignment", True)),
         "leftNetLabelAlignMode": int(clearance.get("left_netlabel_align_mode", 8)),
         "rightNetLabelAlignMode": int(clearance.get("right_netlabel_align_mode", 2)),
+        "netLabelAnchorGap": float(clearance.get("netlabel_anchor_gap", 4)),
         "leftStubLength": int(clearance.get("left_stub_length", 30)),
         "minLeftStubLength": int(clearance.get("min_left_stub_length", 50)),
         "rightStubLength": int(clearance.get("right_stub_length", 30)),

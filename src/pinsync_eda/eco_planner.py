@@ -556,15 +556,24 @@ for (const act of ECO_ACTIONS) {{
 
 if (desiredNetLabelAligns.length > 0) {{
   await eda.sch_Document.waitForAllDocsConsistent({{ timeoutMs: 60000 }});
+  const gap = DRAFTING.outwardNetLabelAlignment ? Number(DRAFTING.netLabelAnchorGap ?? 4) : 0;
   const allNl = (await eda.sch_PrimitiveAttribute.getAll()) || [];
+  const usedIds = new Set();
   for (const target of desiredNetLabelAligns) {{
     const m = allNl.find(a =>
+      !usedIds.has(a.getState_PrimitiveId()) &&
       String(a.getState_Key() || '').toLowerCase() === 'name' &&
       String(a.getState_Value() || '') === target.net &&
       Math.hypot(Number(a.getState_X()) - target.x, Number(a.getState_Y()) - target.y) <= 4
     );
     if (m) {{
-      await eda.sch_PrimitiveAttribute.modify(m.getState_PrimitiveId(), {{ alignMode: target.alignMode }});
+      usedIds.add(m.getState_PrimitiveId());
+      const dx = (target.alignMode === 7 || target.alignMode === 8 || target.alignMode === 9) ? -gap : gap;
+      await eda.sch_PrimitiveAttribute.modify(m.getState_PrimitiveId(), {{
+        x: target.x + dx,
+        y: target.y,
+        alignMode: target.alignMode,
+      }});
     }}
   }}
 }}

@@ -628,19 +628,35 @@ const LEFT_ALIGN = DRAFTING.outwardNetLabelAlignment ? Number(DRAFTING.leftNetLa
 const RIGHT_ALIGN = DRAFTING.outwardNetLabelAlignment ? Number(DRAFTING.rightNetLabelAlignMode || 2) : 3;
 const LEFT_STUB = Number(DRAFTING.leftStubLength || 30);
 const RIGHT_STUB = Number(DRAFTING.rightStubLength || 30);
+const ANCHOR_GAP = DRAFTING.outwardNetLabelAlignment ? Number(DRAFTING.netLabelAnchorGap ?? 4) : 0;
+const LABEL_MATCH_TOL = Math.max(6, ANCHOR_GAP + 3);
 
-function labelBox(x, y, net, alignMode = RIGHT_ALIGN) {
-  const w = Math.max(24, String(net || '').length * 7.2 + 4);
+function textPosForTip(tipX, tipY, alignMode) {
+  if (!DRAFTING.outwardNetLabelAlignment || ANCHOR_GAP <= 0) {
+    return { textX: tipX, textY: tipY };
+  }
   if (alignMode === 7 || alignMode === 8 || alignMode === 9) {
-    // Outward leftward (RIGHT_MIDDLE): text sits strictly left of anchor (x) and centered on y (height 7 < 10-grid IC pitch)
-    return { minX: x - w, minY: y - 3.5, maxX: x - 1, maxY: y + 3.5 };
+    return { textX: tipX - ANCHOR_GAP, textY: tipY };
+  }
+  if (alignMode === 1 || alignMode === 2 || alignMode === 3) {
+    return { textX: tipX + ANCHOR_GAP, textY: tipY };
+  }
+  return { textX: tipX, textY: tipY };
+}
+
+function labelBox(tipX, tipY, net, alignMode = RIGHT_ALIGN) {
+  const w = Math.max(24, String(net || '').length * 7.2 + 4);
+  const { textX, textY } = textPosForTip(tipX, tipY, alignMode);
+  if (alignMode === 7 || alignMode === 8 || alignMode === 9) {
+    // Outward leftward (RIGHT_MIDDLE) shifted left by ANCHOR_GAP: text sits strictly left of gray dot (height 7 < 10-grid IC pitch)
+    return { minX: textX - w, minY: textY - 3.5, maxX: textX, maxY: textY + 3.5 };
   }
   if (alignMode === 2) {
-    // Outward rightward (LEFT_MIDDLE): text sits strictly right of anchor (x) and centered on y
-    return { minX: x + 1, minY: y - 3.5, maxX: x + w, maxY: y + 3.5 };
+    // Outward rightward (LEFT_MIDDLE) shifted right by ANCHOR_GAP: text sits strictly right of gray dot
+    return { minX: textX, minY: textY - 3.5, maxX: textX + w, maxY: textY + 3.5 };
   }
   // Legacy LEFT_BOTTOM fallback
-  return { minX: x, minY: y + 1.5, maxX: x + w, maxY: y + 7.5 };
+  return { minX: textX, minY: textY + 1.5, maxX: textX + w, maxY: textY + 7.5 };
 }
 
 function boxFree(box, ignoreDesignator, ignoreWireId) {
@@ -714,22 +730,35 @@ let labelsEscaped = 0;
 const handledLabelIds = new Set();
 const desiredNetLabelAligns = [];
 
+function findLabelTipVertex(pts, lbl) {
+  let best = null;
+  let bestD = Infinity;
+  for (let i = 0; i < pts.length; i += 1) {
+    const d = Math.hypot(pts[i][0] - lbl.x, pts[i][1] - lbl.y);
+    if (d <= LABEL_MATCH_TOL && d < bestD) {
+      bestD = d;
+      best = { pt: pts[i], idx: i };
+    }
+  }
+  return best;
+}
+
 function inferOutwardAlign(pts, lbl) {
   if (!DRAFTING.outwardNetLabelAlignment) return 3;
-  // Find the vertex connected to (lbl.x, lbl.y) and check which direction the wire approaches from
-  for (let i = 0; i < pts.length; i += 1) {
-    if (samePt(pts[i], [lbl.x, lbl.y], 4)) {
-      const neighbor = i > 0 ? pts[i - 1] : (i + 1 < pts.length ? pts[i + 1] : null);
-      if (neighbor) {
-        if (neighbor[0] > lbl.x + 1) return LEFT_ALIGN;  // wire enters from right -> grow leftward
-        if (neighbor[0] < lbl.x - 1) return RIGHT_ALIGN; // wire enters from left  -> grow rightward
-      }
+  const hit = findLabelTipVertex(pts, lbl);
+  if (hit) {
+    const i = hit.idx;
+    const tip = hit.pt;
+    const neighbor = i > 0 ? pts[i - 1] : (i + 1 < pts.length ? pts[i + 1] : null);
+    if (neighbor) {
+      if (neighbor[0] > tip[0] + 1) return LEFT_ALIGN;  // wire enters from right -> grow leftward
+      if (neighbor[0] < tip[0] - 1) return RIGHT_ALIGN; // wire enters from left  -> grow rightward
     }
   }
   return RIGHT_ALIGN;
 }
 
-// First pass: handle 2-point single-pin NetLabel stubs (resize left stubs, L-bend vertical stubs, escape collisions)
+// First pass: handle single-pin NetLabel stubs (resize stubs, L-bend vertical stubs, escape wire/body collisions)
 for (const w of wires) {
   if (w.pts.length < 2) continue;
   const pStart = w.pts[0];
@@ -743,7 +772,7 @@ for (const w of wires) {
     }
   }
   const attachedFlags = w.pts.filter(pt => Boolean(findFlagAt(pt)));
-  const attachedLabels = netLabels.filter(l => w.pts.some(pt => samePt([l.x, l.y], pt, 4)));
+  const attachedLabels = netLabels.filter(l => w.pts.some(pt => samePt([l.x, l.y], pt, LABEL_MATCH_TOL)));
 
   // Case A: Single-pin NetLabel wire (2-point OR existing multi-segment L-bend)
   // Re-evaluates against component bodies, flags, AND all other wires (forbid_text_wire_overlap).
@@ -762,22 +791,37 @@ for (const w of wires) {
     const sy = snap5(pin.y);
     const net = lbl.net;
     const wNeed = estimateLabelWidth(net);
+    const tipHit = findLabelTipVertex(w.pts, lbl);
+    const tipX = tipHit ? tipHit.pt[0] : lbl.x;
+    const tipY = tipHit ? tipHit.pt[1] : lbl.y;
     const curExpectedAlign = inferOutwardAlign(w.pts, lbl);
+    const expectedText = textPosForTip(tipX, tipY, curExpectedAlign);
 
-    // Check if this stub is already clean (5-grid aligned, outward-aligned, clears pin/body, and does NOT overlap ANY other wire)
+    // Check if this stub is already clean (wire tip 5-grid aligned, clears pin/body, and does NOT overlap ANY other wire)
     const alreadyCleanLeft = DRAFTING.outwardNetLabelAlignment
-      ? (pin.side === 'left' && (sx - lbl.x) >= 15 && (sx - lbl.x) <= 35 && Math.abs(sy - lbl.y) <= 1 && curExpectedAlign === LEFT_ALIGN)
-      : (pin.side === 'left' && Math.abs(sx - lbl.x) >= wNeed - 1 && Math.abs(sy - lbl.y) <= 1);
-    const alreadyCleanRight = pin.side === 'right' && (lbl.x - sx) >= 15 && (lbl.x - sx) <= 35 && Math.abs(sy - lbl.y) <= 1;
-    const alreadyCleanMulti = w.pts.length > 2 && Math.abs(lbl.x - snap5(lbl.x)) <= 0.1 && Math.abs(lbl.y - snap5(lbl.y)) <= 0.1;
-    const curBox = labelBox(lbl.x, lbl.y, net, curExpectedAlign);
-    const onGrid = Math.abs(lbl.x - snap5(lbl.x)) <= 0.1 && Math.abs(lbl.y - snap5(lbl.y)) <= 0.1;
-    const midX = (sx + lbl.x) / 2, midY = (sy + lbl.y) / 2;
+      ? (pin.side === 'left' && (sx - tipX) >= 15 && (sx - tipX) <= 35 && Math.abs(sy - tipY) <= 1 && curExpectedAlign === LEFT_ALIGN)
+      : (pin.side === 'left' && Math.abs(sx - tipX) >= wNeed - 1 && Math.abs(sy - tipY) <= 1);
+    const alreadyCleanRight = pin.side === 'right' && (tipX - sx) >= 15 && (tipX - sx) <= 35 && Math.abs(sy - tipY) <= 1;
+    const alreadyCleanMulti = w.pts.length > 2 && Math.abs(tipX - snap5(tipX)) <= 0.1 && Math.abs(tipY - snap5(tipY)) <= 0.1;
+    const curBox = labelBox(tipX, tipY, net, curExpectedAlign);
+    const tipOnGrid = Math.abs(tipX - snap5(tipX)) <= 0.1 && Math.abs(tipY - snap5(tipY)) <= 0.1;
+    const midX = (sx + tipX) / 2, midY = (sy + tipY) / 2;
     const hasExtraMidAttr = netLabels.some(other => other.id !== lbl.id && other.net === net && samePt([other.x, other.y], [midX, midY], 12));
-    if (!hasExtraMidAttr && onGrid && (alreadyCleanLeft || alreadyCleanRight || alreadyCleanMulti) && curBox.minX >= 25 && boxFree(curBox, null, w.id)) {
+    if (!hasExtraMidAttr && tipOnGrid && (alreadyCleanLeft || alreadyCleanRight || alreadyCleanMulti) && curBox.minX >= 25 && boxFree(curBox, null, w.id)) {
       occupiedBoxes.push(curBox);
-      if (lbl.align !== curExpectedAlign) {
-        desiredNetLabelAligns.push({ x: lbl.x, y: lbl.y, net, alignMode: curExpectedAlign });
+      if (
+        lbl.align !== curExpectedAlign ||
+        Math.abs(lbl.x - expectedText.textX) > 0.5 ||
+        Math.abs(lbl.y - expectedText.textY) > 0.5
+      ) {
+        desiredNetLabelAligns.push({
+          tipX,
+          tipY,
+          textX: expectedText.textX,
+          textY: expectedText.textY,
+          net,
+          alignMode: curExpectedAlign,
+        });
       }
       continue;
     }
@@ -927,7 +971,15 @@ for (const w of wires) {
 
     occupiedBoxes.push(labelBox(newLx, newLy, net, chosenAlign));
     setWireSegs(w.id, newLine);
-    desiredNetLabelAligns.push({ x: newLx, y: newLy, net, alignMode: chosenAlign });
+    const tp = textPosForTip(newLx, newLy, chosenAlign);
+    desiredNetLabelAligns.push({
+      tipX: newLx,
+      tipY: newLy,
+      textX: tp.textX,
+      textY: tp.textY,
+      net,
+      alignMode: chosenAlign,
+    });
 
     // Replace wire (omitting `net` so no duplicate wire text is stamped) and update/recreate NetLabel
     const rmRes = await eda.sch_SourcePrimitiveWire.remove({ ...identity, primitiveId: w.id });
@@ -1023,26 +1075,45 @@ for (const w of wires) {
   }
 }
 
-// Phase 1b: Apply outward alignMode (RIGHT_MIDDLE=8 for leftward stubs, LEFT_MIDDLE=2 for rightward stubs)
-// so NO green wire ever runs underneath blue NetLabel text or underscores!
+// Phase 1b: Apply outward alignMode (RIGHT_MIDDLE=8 / LEFT_MIDDLE=2) + outward child text gap (netlabel_anchor_gap=4)
+// so neither the green wire nor the gray connection dot ever overlaps blue NetLabel characters!
 if (wiresCleaned > 0 || desiredNetLabelAligns.length > 0) {
   await eda.sch_Document.waitForAllDocsConsistent({ timeoutMs: 60000 });
 }
 let labelsAligned = 0;
 if (desiredNetLabelAligns.length > 0) {
   const refreshedAttrs = (await eda.sch_PrimitiveAttribute.getAll()) || [];
+  const usedIds = new Set();
   for (const target of desiredNetLabelAligns) {
-    const match = refreshedAttrs.find(a => {
+    let best = null;
+    let bestD = Infinity;
+    for (const a of refreshedAttrs) {
+      const aid = a.getState_PrimitiveId();
+      if (usedIds.has(aid)) continue;
       const k = String(a.getState_Key() || '').toLowerCase();
       const v = String(a.getState_Value() || '');
       const ax = Number(a.getState_X());
       const ay = Number(a.getState_Y());
-      return k === 'name' && v === target.net && samePt([ax, ay], [target.x, target.y], 4);
-    });
-    if (match) {
-      const curAm = typeof match.getState_AlignMode === 'function' ? Number(match.getState_AlignMode() || 3) : 3;
-      if (curAm !== target.alignMode) {
-        await eda.sch_PrimitiveAttribute.modify(match.getState_PrimitiveId(), { alignMode: target.alignMode });
+      if (k !== 'name' || v !== target.net) continue;
+      const d = Math.hypot(ax - target.tipX, ay - target.tipY);
+      if (d <= LABEL_MATCH_TOL && d < bestD) {
+        bestD = d;
+        best = { a, aid, ax, ay };
+      }
+    }
+    if (best) {
+      usedIds.add(best.aid);
+      const curAm = typeof best.a.getState_AlignMode === 'function' ? Number(best.a.getState_AlignMode() || 3) : 3;
+      const needsMod =
+        curAm !== target.alignMode ||
+        Math.abs(best.ax - target.textX) > 0.5 ||
+        Math.abs(best.ay - target.textY) > 0.5;
+      if (needsMod) {
+        await eda.sch_PrimitiveAttribute.modify(best.aid, {
+          x: target.textX,
+          y: target.textY,
+          alignMode: target.alignMode,
+        });
         labelsAligned += 1;
       }
     }

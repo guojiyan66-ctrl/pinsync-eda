@@ -18,6 +18,7 @@ label_clearance:
   outward_netlabel_alignment: true
   left_netlabel_align_mode: 8   # ESCH_PrimitiveTextAlignMode.RIGHT_MIDDLE
   right_netlabel_align_mode: 2  # ESCH_PrimitiveTextAlignMode.LEFT_MIDDLE
+  netlabel_anchor_gap: 4        # Offset child Name text 4u outward from gray anchor dot (keeps anchor locked on wire, 0 DRC, zero dot-on-letter overlap)
   char_width_units: 8.2
   padding_units: 20
   left_stub_length: 30

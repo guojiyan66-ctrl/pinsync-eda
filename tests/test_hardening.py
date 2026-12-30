@@ -122,6 +122,7 @@ class TestDynamicDraftingInjection(unittest.TestCase):
         self.assertTrue(params["outwardNetLabelAlignment"])
         self.assertEqual(params["leftNetLabelAlignMode"], 8)
         self.assertEqual(params["rightNetLabelAlignMode"], 2)
+        self.assertEqual(params["netLabelAnchorGap"], 4)
         self.assertEqual(params["leftStubLength"], 30)
         self.assertTrue(params["forbidTextWireOverlap"])
         self.assertTrue(params["repositionCollidingComponentAttributes"])
