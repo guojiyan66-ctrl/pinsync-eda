@@ -13,7 +13,7 @@
 | **G3** | **软硬双向一致性 Diff**：解析嵌入式固件引脚宏/外设配置与原理图网表比对，精准识别引脚互换、编号错配、未接线外设 | 20% | Case 2 交叉错配案例 100% 检出全部 4 处引脚不一致并标注源码行号 | `pinsync diff ...` & `python -m unittest tests/test_diff.py` | ✅ 已完成 |
 | **G4** | **BSP 与硬件自检固件生成 + 编译闭环**：自动生成 `board_pins.h`、初始化骨架及 I²C/SPI/GPIO 自检固件并调用真实编译器校验 | 15% | Case 1 与 Case 4 生成固件通过编译器校验（退出码 `0`，`0 error`） | `pinsync gen-bsp --verify` & `python -m unittest tests/test_bsp.py` | ✅ 已完成（ESP32 Core 4.0.0 实测编译通过） |
 | **G5** | **AI 驱动异常自愈与 ECO 写回闭环**：Agent 规划修复方案，自动生成固件修复补丁或通过 `lceda-pro` CLI Source API 写回原理图修改，并复跑 `lint`/`diff`/`sch_Drc.check`/编译 | 15% | Case 2（固件侧自愈）与 Case 3（原理图侧 ECO 写回）复检违例归零 | `pinsync agent-fix ...` & `python -m unittest tests/test_eco_agent.py` | ✅ 已完成（已于 JLCEDA Pro v4.1.148 真机完成 DeepSeek + Source API ECO 实机回写、DRC=0 复检与 ESP32 实编译收敛） |
-| **G6** | **Agent Skill + 多厂商大模型实测验证**：提供 `SKILL.md` 与统一评测脚本，使用同一版本与同一组测试样例验证多家主流大模型 | 10% | 实测通过 ≥ 5 家（目标 8–10 家）主流厂商模型，公开模型名/版本、命令、日志与比对结果 | `python benchmarks/run_matrix.py --deterministic --verify-compile` | 🔄 评测框架就绪（已完成 DeepSeek `deepseek-chat` 5/5 实测，持续补充其余厂商） |
+| **G6** | **Agent Skill + 原生 MCP Server + 多厂商大模型实测验证**：提供 `SKILL.md`、9 工具 stdio MCP Server 与统一评测脚本，使用同一版本与同一组测试样例验证多家主流大模型 | 10% | 实测通过 ≥ 5 家主流厂商模型，公开模型名/版本、命令、日志与比对结果 | `python benchmarks/run_matrix.py --config benchmarks/providers.example.json --deterministic --verify-compile` | ✅ 已完成（同一版本 `8d53af2` 实测 5 大厂商 DeepSeek / Google / Anthropic / OpenAI / Zhipu-GLM + Deterministic 全部 5/5 通过并含 `arduino-cli` 真编译，见 `benchmarks/RESULTS.md`） |
 
 ---
 
