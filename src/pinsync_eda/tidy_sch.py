@@ -171,21 +171,26 @@ async function repositionCollidingComponentAttributes() {
     }
   }
 
-  // 3. Collect Power/Ground flag boxes
+  // 3. Collect Power/Ground flag boxes & lift Power NetFlag Name text clear of the T-bar
   const flags = (await eda.sch_PrimitiveComponent.getAll('netflag')) || [];
+  const flagMap = new Map();
   const flagBoxes = [];
   for (const f of flags) {
+    const fid = f.getState_PrimitiveId();
     const fx = Number(f.getState_X());
     const fy = Number(f.getState_Y());
+    const frot = typeof f.getState_Rotation === 'function' ? Number(f.getState_Rotation() || 0) : 0;
     const fnet = String(f.getState_Net() || '');
+    flagMap.set(fid, { id: fid, x: fx, y: fy, rot: frot, net: fnet });
     const fw = Math.max(20, fnet.length * 6.5);
-    flagBoxes.push({ minX: fx - fw / 2, minY: fy - 12, maxX: fx + fw / 2, maxY: fy + 16 });
+    flagBoxes.push({ minX: fx - fw / 2, minY: fy - 12, maxX: fx + fw / 2, maxY: fy + 22 });
   }
 
-  // 4. Collect all attributes, separate NetLabels vs Component Attributes
+  // 4. Collect all attributes, separate NetLabels vs Component Attributes vs Power Flag Name Attributes
   const allAttrs = (await eda.sch_PrimitiveAttribute.getAll()) || [];
   const kvByParent = new Map();
   const visibleCompAttrs = [];
+  const visibleFlagNameAttrs = [];
   const netLabelBoxes = [];
 
   for (const a of allAttrs) {
@@ -209,9 +214,57 @@ async function repositionCollidingComponentAttributes() {
           y: ay,
         });
       }
+    } else if (parentId && flagMap.has(parentId)) {
+      if (valVis && key === 'Name' && val && Number.isFinite(ax) && Number.isFinite(ay)) {
+        visibleFlagNameAttrs.push({
+          id: a.getState_PrimitiveId(),
+          parentId,
+          key,
+          val,
+          x: ax,
+          y: ay,
+        });
+      }
     } else if (key.toLowerCase() === 'name' && val && !val.startsWith('={') && Number.isFinite(ax) && Number.isFinite(ay)) {
       const lw = Math.max(24, val.length * charW + 4);
       netLabelBoxes.push({ minX: ax - 1, minY: ay, maxX: ax + lw, maxY: ay + textH });
+    }
+  }
+
+  const moved = [];
+
+  // 4b. Lift Power NetFlag `Name` attributes off the red T-bar (JLCEDA default is +10 which clips underscores like VBUS_5V)
+  const flagTargetOffset = Number(DRAFTING.powerFlagLabelOffset || 15);
+  for (const fa of visibleFlagNameAttrs) {
+    const fl = flagMap.get(fa.parentId);
+    if (!fl) continue;
+    const isGnd = /^(A|D|P)?GND\d*$|^VSS\d*$/i.test(fl.net);
+    if (isGnd) continue;
+    const rad = (fl.rot * Math.PI) / 180;
+    const nx = Math.round(-Math.sin(rad));
+    const ny = Math.round(Math.cos(rad));
+    // Project current offset along the flag's outward normal
+    const curProj = (fa.x - fl.x) * nx + (fa.y - fl.y) * ny;
+    if (curProj < flagTargetOffset - 0.5) {
+      const tx = snapGrid(fl.x + nx * flagTargetOffset);
+      const ty = snapGrid(fl.y + ny * flagTargetOffset);
+      const upd = await eda.sch_SourcePrimitiveComponent.updateAttribute({
+        ...identity,
+        primitiveId: fl.id,
+        key: 'Name',
+        x: tx,
+        y: ty,
+        rotation: fl.rot || 0,
+      });
+      if (upd && upd.ok) {
+        moved.push({
+          designator: fl.net,
+          key: 'NetFlag.Name',
+          text: fa.val,
+          from: [fa.x, fa.y],
+          to: [tx, ty],
+        });
+      }
     }
   }
 
@@ -240,7 +293,6 @@ async function repositionCollidingComponentAttributes() {
     return true;
   }
 
-  const moved = [];
   // Sort so Designator is evaluated before Name/Value for each component
   visibleCompAttrs.sort((a, b) => {
     if (a.parentId !== b.parentId) return a.parentId.localeCompare(b.parentId);

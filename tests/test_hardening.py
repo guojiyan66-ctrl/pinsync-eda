@@ -122,6 +122,7 @@ class TestDynamicDraftingInjection(unittest.TestCase):
         self.assertTrue(params["forbidTextWireOverlap"])
         self.assertTrue(params["repositionCollidingComponentAttributes"])
         self.assertEqual(params["wireClearanceMargin"], 3)
+        self.assertEqual(params["powerFlagLabelOffset"], 15)
 
     def test_all_three_js_generators_reflect_yaml_overrides(self) -> None:
         custom = {"charWidthUnits": 9.5, "minLeftStubLength": 70, "rightStubLength": 40}

@@ -28,6 +28,7 @@ wire_and_attribute_clearance:
   reposition_colliding_component_attributes: true  # Auto-relocate colliding Designator/Name/Value via SCH_SourcePrimitiveComponent.updateAttribute
   wire_clearance_margin: 3
   pin_clearance_margin: 5
+  power_flag_label_offset: 15  # Lift Power NetFlag Name to +15 from flag pin (JLCEDA default +10 sits flush on the T-bar and clips underscores like VBUS_5V)
   attribute_char_width_units: 7.4
   attribute_text_height_units: 9
 

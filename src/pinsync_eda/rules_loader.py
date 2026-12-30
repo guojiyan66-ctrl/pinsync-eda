@@ -218,6 +218,7 @@ def get_drafting_params(
         ),
         "wireClearanceMargin": float(wire_attr.get("wire_clearance_margin", 3)),
         "pinClearanceMargin": float(wire_attr.get("pin_clearance_margin", 5)),
+        "powerFlagLabelOffset": int(wire_attr.get("power_flag_label_offset", 15)),
         "attributeCharWidthUnits": float(wire_attr.get("attribute_char_width_units", 7.4)),
         "attributeTextHeightUnits": float(wire_attr.get("attribute_text_height_units", 9)),
         "markUnusedMcuPinsNoConnect": bool(hygiene.get("mark_unused_mcu_pins_no_connect", True)),

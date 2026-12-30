@@ -531,7 +531,17 @@ for (const act of ECO_ACTIONS) {{
     const tx = snap10(topPin.x), ty = snap10(topPin.y);
     const bx = snap10(botPin.x), by = snap10(botPin.y);
     await eda.sch_SourcePrimitiveWire.add({{ ...identity, line: [[tx, ty], [tx, ty + 30]] }});
-    await eda.sch_SourcePrimitiveComponent.addNetFlag({{ ...identity, type: 'Power', net: '3V3', x: tx, y: ty + 30, rotation: 0, mirror: false }});
+    const pfRes = await eda.sch_SourcePrimitiveComponent.addNetFlag({{ ...identity, type: 'Power', net: '3V3', x: tx, y: ty + 30, rotation: 0, mirror: false }});
+    if (pfRes && pfRes.ok && pfRes.value && pfRes.value.primitiveId) {{
+      await eda.sch_SourcePrimitiveComponent.updateAttribute({{
+        ...identity,
+        primitiveId: pfRes.value.primitiveId,
+        key: 'Name',
+        x: tx,
+        y: ty + 30 + (DRAFTING.powerFlagLabelOffset || 15),
+        rotation: 0,
+      }});
+    }}
     await eda.sch_SourcePrimitiveWire.add({{ ...identity, line: [[bx, by], [bx, by - 20], [bx + 20, by - 20]] }});
     await eda.sch_SourcePrimitiveAttribute.addNetLabel({{ ...identity, net: act.target_net, x: bx + 20, y: by - 20, rotation: 0, mirror: false }});
     report.applied.push(act);
