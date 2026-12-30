@@ -6,8 +6,9 @@ description: >-
   & electrical hazards (input-only pins, strapping boot traps, ADC2/Wi-Fi
   conflicts, missing I2C pull-ups), generate compilable BSP & bring-up self-test
   firmware, emit verified 10-grid-aligned JLCEDA Source API ECO writeback
-  scripts, and synthesize clean 0-DRC schematics directly from firmware pin
-  definitions (`pinsync synth-sch`).
+  scripts, synthesize clean 0-DRC schematics directly from firmware pin
+  definitions (`pinsync synth-sch`), and auto-tidy / de-overlap any existing
+  JLCEDA schematic with mathematical netlist equivalence proof (`pinsync tidy`).
 ---
 
 # PinSync-EDA Agent Skill
@@ -20,14 +21,16 @@ description: >-
 1. **Never guess pin numbers, API signatures, or electrical rules from memory.** Always run the deterministic `pinsync` CLI engine first and base every fix on its structured JSON/Markdown diagnostics.
 2. **Never concurrently mutate `.eprj3` files on disk while a live JLCEDA Pro session owns the same project.** Use offline `.eprj3` mode OR live `--live` CLI mode, never both simultaneously on the same folder.
 3. **Never close sessions with `origin: "user"`.** Any session opened by CLI automation must be closed with `--destroy`.
-4. **Every ECO writeback or synthesized schematic MUST obey the Anti-Overlap Schematic Drafting Standard (`rules/drafting_standards.yaml`)**:
-   - **10-Grid Alignment**: Snap all wire/flag/label coordinates to multiples of 10 (`even-pin` 2P/4P/6P headers must be placed at `y` ending in `5` so all pins land on the 10-grid).
+4. **Target the exact JLCEDA window when multiple windows are open.** Run `pinsync doctor` first to inspect `edaSessions`, then pass `--project <title-substring>` (or `--session <sessionId>`). Never call `openProject` on a project that is already open in a user window (it spawns duplicate windows and can stall the old session).
+5. **Every ECO writeback, synthesized schematic, or tidy pass MUST obey the Anti-Overlap Schematic Drafting Standard (`rules/drafting_standards.yaml`)**, dynamically injected into all JS generators:
+   - **10-Grid Alignment**: Snap all wire/flag/label coordinates to clean grid multiples (`even-pin` 2P/4P/6P headers must be placed at `y` ending in `5` so all pins land on the 10-grid).
    - **Single-Source Net Naming**: Whenever a wire connects to a `Power`/`Ground` NetFlag or explicit `addNetLabel`, **omit `net` in `SCH_SourcePrimitiveWire.add`** so JLCEDA never stamps duplicate vertical/midline wire text overlapping flags or component bodies.
-   - **Dynamic Left-Pin Stub Clearance**: Because JLCEDA `addNetLabel` (`rotation=0`) is left-anchored and grows rightward, left-side pin stubs MUST extend by `max(50, ceil((len(net) * 8.2 + 20) / 10) * 10)` so labels finish strictly left of `pin.x - 10` and NEVER overlap pin numbers or symbol boxes.
+   - **Dynamic Left-Pin Stub Clearance**: Because JLCEDA `addNetLabel` (`rotation=0`) is left-anchored and grows rightward, left-side pin stubs MUST extend by `max(minLeftStubLength, ceil((len(net) * charWidthUnits + paddingUnits) / gridStep) * gridStep)` so labels finish strictly left of `pin.x - 10` and NEVER overlap pin numbers or symbol boxes.
    - **L-Bend Horizontal Labels for Top/Bottom Pins**: For vertical pins (e.g., top IC pins, pull-up resistor bottom pins, vertical divider midpoints), route an L-shaped horizontal stub (`20` vertical + `20` horizontal) before placing an upright `addNetLabel` clear of component bodies.
    - **Wait Barrier & DRC**: Always await `SCH_Document.waitForAllDocsConsistent()` before `SCH_Drc.check(true, false, true)` and confirm 0 violations.
+6. **Mandatory Visual PNG Verification after Live Schematic Edits.** Never declare `agent-fix --apply-live-eco`, `synth-sch --apply-live`, or `tidy` finished based solely on `DRC = 0`; always inspect the exported PNG screenshot (`after_tidy.png` / `synth_schematic.png`) to confirm zero overlapping labels, pin numbers, flags, or component bodies.
 
-## Standard 5-Step Closed-Loop Workflow
+## Standard 7-Step Closed-Loop Workflow
 
 ### Step 1: Probe JLCEDA Pro & Toolchain
 ```bash
@@ -40,8 +43,8 @@ Verify `edaDoctor.ok === true` (for live mode) and confirm `arduinoCli` path if 
 # Offline .eprj3 or Protel2 .net:
 pinsync extract --source <path/to/project.eprj3> --out tmp/ir.json
 
-# Or live from the currently open JLCEDA Pro window:
-pinsync extract --live --out tmp/ir.json
+# Or live from the currently open JLCEDA Pro window (use --project if multiple windows are open):
+pinsync extract --live --project <project-name> --out tmp/ir.json
 ```
 
 ### Step 3: Deterministic MCU Electrical Linting (G2)
@@ -80,6 +83,6 @@ This automatically synthesizes the MCU minimum system (decoupling caps + EN rese
 ### Step 7: Audit & Auto-Tidy Any Existing Live Schematic (`pinsync tidy`)
 When an existing JLCEDA Pro schematic has overlapping wire/label text, off-grid stubs, or colliding left-side labels:
 ```bash
-pinsync tidy --out tmp/tidy_out
+pinsync tidy --project <project-name> --out tmp/tidy_out
 ```
 This removes redundant wire-level text on flag/label/pin-to-pin wires, dynamically resizes colliding left-side stubs, escapes narrow-corridor collisions via L-bends, snaps off-grid stubs to clean grid steps, verifies `sch_Drc.check` = 0, and mathematically proves 100% before/after netlist electrical equivalence.

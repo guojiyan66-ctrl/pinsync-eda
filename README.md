@@ -106,12 +106,12 @@ pinsync synth-sch --firmware examples/case1_lx_player_esp32/firmware --name Musi
 - **嘉立创 EDA 专业版（JLCEDA Pro）v4.1.118+**（在线 CLI 模式需启动桌面客户端；离线 `.eprj3` 体检模式无需启动）
 - 可选：`arduino-cli`（用于 G4/G5 生成固件的真实编译验证）
 
-### 安装（开发模式）
+### 安装（零第三方必需依赖，支持 `pip install -e .` 与常规 `pip install .`）
 
 ```bash
 git clone https://github.com/guojiyan66-ctrl/pinsync-eda.git
 cd pinsync-eda
-pip install -e ".[dev]"
+pip install -e .
 ```
 
 ### 常用命令（规划与逐步落地）
@@ -123,8 +123,8 @@ pinsync doctor
 # 1a. 离线通道：从 .eprj3 工程目录或 Protel2 .net 提取标准化 Hardware IR
 pinsync extract --source examples/case1_lx_player_esp32/project.eprj3 --out tmp/case1_ir.json
 
-# 1b. 在线通道：直接从运行中的嘉立创 EDA 专业版实时采集当前原理图
-pinsync extract --live --out tmp/live_ir.json
+# 1b. 在线通道：直接从运行中的嘉立创 EDA 专业版实时采集当前原理图（多窗口时可用 --project 精准锁定）
+pinsync extract --live --project 555 --out tmp/live_ir.json
 
 # 2. 执行 MCU 硬件约束静态体检（示例：检测 Case 3 的 4 类 ESP32 硬件陷阱）
 pinsync lint --source examples/case3_esp32_traps/project.eprj3 --wifi --format markdown

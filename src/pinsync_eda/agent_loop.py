@@ -115,6 +115,7 @@ def run_agent_fix(
     max_rounds: int = 3,
     apply_live_eco: bool = False,
     live_session_id: str | None = None,
+    project_hint: str | None = None,
     verify_bsp: bool = False,
 ) -> AgentFixReport:
     """Execute the full closed-loop self-healing pipeline and emit verifiable artifacts."""
@@ -187,14 +188,21 @@ def run_agent_fix(
         script_file.write_text(eco_script, encoding="utf-8")
         report.eco_script_path = str(script_file).replace("\\", "/")
         if apply_live_eco:
-            live_res = execute_lceda_eco_script(eco_script, session_id=live_session_id)
+            live_res = execute_lceda_eco_script(
+                eco_script,
+                session_id=live_session_id,
+                project_hint=project_hint,
+            )
             report.live_eco_result = live_res
             if isinstance(live_res, dict) and live_res.get("ok"):
                 val = live_res.get("value") or {}
                 if isinstance(val, dict) and "drcCount" in val:
                     report.live_after_drc_count = int(val["drcCount"])
                 # Re-extract the real modified schematic from JLCEDA Pro and re-lint it
-                live_after_ir = extract_live_session(session_id=live_session_id)
+                live_after_ir = extract_live_session(
+                    session_id=live_session_id,
+                    project_hint=project_hint,
+                )
                 live_after_ir.save(out_root / "live_after_ir.json")
                 patched_ir = live_after_ir
                 after_lint = lint_hardware_ir(live_after_ir, mcu=before_lint.mcu, wifi_enabled=wifi_enabled)

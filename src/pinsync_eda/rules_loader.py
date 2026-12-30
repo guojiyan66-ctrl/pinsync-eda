@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from typing import Any
 
@@ -119,7 +120,24 @@ def _two_pass_yaml(text: str) -> dict[str, Any]:
 
 
 def default_rules_dir() -> Path:
-    return Path(__file__).resolve().parents[2] / "rules"
+    env_dir = os.environ.get("PINSYNC_RULES_DIR", "").strip()
+    if env_dir:
+        p = Path(env_dir)
+        if p.is_dir():
+            return p
+    # 1. Bundled inside installed package (wheel/site-packages install)
+    pkg_rules = Path(__file__).resolve().parent / "rules"
+    if pkg_rules.is_dir() and any(pkg_rules.glob("*.yaml")):
+        return pkg_rules
+    # 2. Editable / repository root checkout
+    repo_rules = Path(__file__).resolve().parents[2] / "rules"
+    if repo_rules.is_dir():
+        return repo_rules
+    # 3. Current working directory fallback
+    cwd_rules = Path.cwd() / "rules"
+    if cwd_rules.is_dir():
+        return cwd_rules
+    return repo_rules
 
 
 def load_mcu_rules(mcu_name: str, rules_dir: str | Path | None = None) -> dict[str, Any]:
@@ -163,3 +181,35 @@ def load_drafting_standards(rules_dir: str | Path | None = None) -> dict[str, An
         return dict(yaml.safe_load(text))
     except ImportError:
         return _two_pass_yaml(text)
+
+
+def get_drafting_params(
+    rules_dir: str | Path | None = None,
+    overrides: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Return normalized flat drafting parameters ready to inject into JLCEDA JS generators."""
+    raw = load_drafting_standards(rules_dir=rules_dir)
+    grid = raw.get("grid") if isinstance(raw.get("grid"), dict) else {}
+    naming = raw.get("net_naming") if isinstance(raw.get("net_naming"), dict) else {}
+    clearance = raw.get("label_clearance") if isinstance(raw.get("label_clearance"), dict) else {}
+    hygiene = raw.get("pin_hygiene") if isinstance(raw.get("pin_hygiene"), dict) else {}
+
+    grid_step = int(grid.get("step", 10))
+    params: dict[str, Any] = {
+        "standardVersion": str(raw.get("standard_version", "1.0")),
+        "gridStep": grid_step,
+        "fineGridStep": max(1, grid_step // 2),
+        "evenPinHeaderYOffset": int(grid.get("even_pin_header_y_offset", 5)),
+        "singleSourceNaming": bool(naming.get("single_source_naming", True)),
+        "omitWireNetWhenNamed": bool(naming.get("omit_wire_net_when_flag_or_label_present", True)),
+        "charWidthUnits": float(clearance.get("char_width_units", 8.2)),
+        "paddingUnits": float(clearance.get("padding_units", 20)),
+        "minLeftStubLength": int(clearance.get("min_left_stub_length", 50)),
+        "rightStubLength": int(clearance.get("right_stub_length", 30)),
+        "rightComponentMinGap": int(clearance.get("right_component_min_gap", 40)),
+        "markUnusedMcuPinsNoConnect": bool(hygiene.get("mark_unused_mcu_pins_no_connect", True)),
+        "removeOrphanWiresOnEco": bool(hygiene.get("remove_orphan_wires_and_labels_on_eco", True)),
+    }
+    if overrides:
+        params.update(overrides)
+    return params

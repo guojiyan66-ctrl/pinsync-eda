@@ -14,7 +14,12 @@ from pinsync_eda import __version__
 from pinsync_eda.agent_loop import run_agent_fix
 from pinsync_eda.bsp_gen import detect_arduino_cli, generate_bsp
 from pinsync_eda.diff_engine import apply_firmware_pin_fixes, diff_schematic_and_firmware
-from pinsync_eda.extractors import extract_eprj3, extract_live_session, parse_protel2_netlist
+from pinsync_eda.extractors import (
+    extract_eprj3,
+    extract_live_session,
+    list_live_sessions,
+    parse_protel2_netlist,
+)
 from pinsync_eda.ir import HardwareIR
 from pinsync_eda.linter import lint_hardware_ir
 from pinsync_eda.llm_client import ProviderConfig
@@ -65,16 +70,32 @@ def cmd_doctor(_args: argparse.Namespace) -> int:
         try:
             payload["edaDoctor"] = _run_eda_json(binary, ["doctor"])
             payload["edaMode"] = _run_eda_json(binary, ["mode", "query"])
-        except (OSError, subprocess.SubprocessError, json.JSONDecodeError) as exc:
+            sessions = list_live_sessions(binary, alive_only=True)
+            payload["edaSessions"] = [
+                {
+                    "sessionId": s.get("sessionId"),
+                    "renderId": s.get("renderId"),
+                    "origin": s.get("origin"),
+                    "title": s.get("title"),
+                    "mode": s.get("mode"),
+                }
+                for s in sessions
+            ]
+        except (OSError, RuntimeError, subprocess.SubprocessError, json.JSONDecodeError) as exc:
             payload["edaDoctorError"] = str(exc)
     print(json.dumps(payload, ensure_ascii=False, indent=2))
     doctor_ok = isinstance(payload.get("edaDoctor"), dict) and payload["edaDoctor"].get("ok")
     return 0 if (binary and doctor_ok) else 1
 
 
-def _load_or_extract_ir(source: str | None, live: bool, session: str | None) -> HardwareIR:
+def _load_or_extract_ir(
+    source: str | None,
+    live: bool,
+    session: str | None,
+    project: str | None = None,
+) -> HardwareIR:
     if live:
-        return extract_live_session(session_id=session, project_path=source)
+        return extract_live_session(session_id=session, project_path=source, project_hint=project)
     if not source:
         raise SystemExit("Either --source <path> or --live is required.")
     src_path = Path(source)
@@ -115,7 +136,7 @@ def _load_provider(config_path: str | None, vendor_name: str | None) -> Provider
 
 
 def cmd_extract(args: argparse.Namespace) -> int:
-    ir = _load_or_extract_ir(args.source, args.live, args.session)
+    ir = _load_or_extract_ir(args.source, args.live, args.session, args.project)
     if args.out:
         out_path = ir.save(args.out)
         print(
@@ -139,7 +160,7 @@ def cmd_extract(args: argparse.Namespace) -> int:
 
 
 def cmd_lint(args: argparse.Namespace) -> int:
-    ir = _load_or_extract_ir(args.source, args.live, args.session)
+    ir = _load_or_extract_ir(args.source, args.live, args.session, args.project)
     result = lint_hardware_ir(
         ir,
         mcu=args.mcu,
@@ -160,7 +181,7 @@ def cmd_lint(args: argparse.Namespace) -> int:
 
 
 def cmd_diff(args: argparse.Namespace) -> int:
-    ir = _load_or_extract_ir(args.source, args.live, args.session)
+    ir = _load_or_extract_ir(args.source, args.live, args.session, args.project)
     result = diff_schematic_and_firmware(
         ir,
         args.firmware,
@@ -194,7 +215,7 @@ def cmd_diff(args: argparse.Namespace) -> int:
 
 
 def cmd_gen_bsp(args: argparse.Namespace) -> int:
-    ir = _load_or_extract_ir(args.source, args.live, args.session)
+    ir = _load_or_extract_ir(args.source, args.live, args.session, args.project)
     result = generate_bsp(
         ir,
         args.out,
@@ -209,7 +230,7 @@ def cmd_gen_bsp(args: argparse.Namespace) -> int:
 
 
 def cmd_agent_fix(args: argparse.Namespace) -> int:
-    ir = _load_or_extract_ir(args.source, args.live, args.session)
+    ir = _load_or_extract_ir(args.source, args.live, args.session, args.project)
     provider = _load_provider(args.provider_config, args.vendor)
     report = run_agent_fix(
         ir,
@@ -221,6 +242,7 @@ def cmd_agent_fix(args: argparse.Namespace) -> int:
         max_rounds=args.max_rounds,
         apply_live_eco=args.apply_live_eco,
         live_session_id=args.session,
+        project_hint=args.project,
         verify_bsp=args.verify_bsp,
     )
     print(json.dumps(report.to_dict(), ensure_ascii=False, indent=2))
@@ -237,6 +259,7 @@ def cmd_synth_sch(args: argparse.Namespace) -> int:
         auto_fix_pins=not args.no_auto_fix,
         apply_live=args.apply_live,
         session_id=args.session,
+        project_hint=args.project,
         create_new_project=not args.current_project,
     )
     print(json.dumps(report.to_dict(), ensure_ascii=False, indent=2))
@@ -247,6 +270,7 @@ def cmd_tidy(args: argparse.Namespace) -> int:
     report = tidy_live_schematic(
         out_dir=args.out,
         session_id=args.session,
+        project_hint=args.project,
     )
     print(json.dumps(report.to_dict(), ensure_ascii=False, indent=2))
     return 0 if report.converged else 2
@@ -267,6 +291,7 @@ def build_parser() -> argparse.ArgumentParser:
     extract.add_argument("--source", "-s", help="Path to .eprj3 directory, Protel2 .net file, or project file")
     extract.add_argument("--live", action="store_true", help="Extract directly from a running JLCEDA Pro session")
     extract.add_argument("--session", help="Optional explicit JLCEDA Pro sessionId for --live")
+    extract.add_argument("--project", help="Optional project name/title filter when multiple JLCEDA windows are open")
     extract.add_argument("--out", "-o", help="Write Hardware IR JSON to this file")
     extract.add_argument("--allow-errors", action="store_true", help="Return exit code 0 even if diagnostics contain ERRORs")
     extract.set_defaults(func=cmd_extract)
@@ -275,6 +300,7 @@ def build_parser() -> argparse.ArgumentParser:
     lint.add_argument("--source", "-s", help="Path to Hardware IR .json, .eprj3 directory, or Protel2 .net file")
     lint.add_argument("--live", action="store_true", help="Extract live from JLCEDA Pro then lint")
     lint.add_argument("--session", help="Optional explicit JLCEDA Pro sessionId for --live")
+    lint.add_argument("--project", help="Optional project name/title filter when multiple JLCEDA windows are open")
     lint.add_argument("--mcu", help="Target MCU ruleset (esp32-wroom-32, stm32f103c8t6, rp2040)")
     lint.add_argument("--wifi", action="store_true", help="Treat Wi-Fi/BLE as active (escalates ESP32 ADC2 usage to ERROR)")
     lint.add_argument("--strict-i2c", action="store_true", help="Require explicit pull-up resistors even for breakout modules")
@@ -286,6 +312,7 @@ def build_parser() -> argparse.ArgumentParser:
     diff.add_argument("--source", "-s", help="Path to Hardware IR .json, .eprj3 directory, or Protel2 .net file")
     diff.add_argument("--live", action="store_true", help="Extract live from JLCEDA Pro then diff")
     diff.add_argument("--session", help="Optional explicit JLCEDA Pro sessionId for --live")
+    diff.add_argument("--project", help="Optional project name/title filter when multiple JLCEDA windows are open")
     diff.add_argument("--firmware", "-f", required=True, help="Path to firmware file or directory (.ino/.h/.c/.cpp)")
     diff.add_argument("--fix", action="store_true", help="Automatically patch mismatched firmware pins and re-verify")
     diff.add_argument("--report-unmapped", action="store_true", help="Also list schematic pins not referenced in firmware")
@@ -297,6 +324,7 @@ def build_parser() -> argparse.ArgumentParser:
     gen.add_argument("--source", "-s", help="Path to Hardware IR .json, .eprj3 directory, or Protel2 .net file")
     gen.add_argument("--live", action="store_true", help="Extract live from JLCEDA Pro then generate BSP")
     gen.add_argument("--session", help="Optional explicit JLCEDA Pro sessionId for --live")
+    gen.add_argument("--project", help="Optional project name/title filter when multiple JLCEDA windows are open")
     gen.add_argument("--out", "-o", required=True, help="Output directory for generated BSP / sketch")
     gen.add_argument("--mcu", help="Target MCU (auto-inferred if omitted)")
     gen.add_argument("--verify", action="store_true", help="Compile generated firmware with real toolchain (arduino-cli)")
@@ -307,6 +335,7 @@ def build_parser() -> argparse.ArgumentParser:
     afix.add_argument("--source", "-s", help="Path to Hardware IR .json, .eprj3 directory, or Protel2 .net file")
     afix.add_argument("--live", action="store_true", help="Extract live from JLCEDA Pro before healing")
     afix.add_argument("--session", help="Optional explicit JLCEDA Pro sessionId")
+    afix.add_argument("--project", help="Optional project name/title filter when multiple JLCEDA windows are open")
     afix.add_argument("--firmware", "-f", help="Optional firmware file/directory for bidirectional diff & patching")
     afix.add_argument("--mcu", help="Target MCU ruleset override")
     afix.add_argument("--wifi", action="store_true", help="Treat Wi-Fi/BLE as active")
@@ -327,11 +356,13 @@ def build_parser() -> argparse.ArgumentParser:
     synth.add_argument("--no-auto-fix", action="store_true", help="Do not auto-remap unsafe firmware GPIOs during synthesis")
     synth.add_argument("--apply-live", action="store_true", help="Execute builder script directly inside running JLCEDA Pro and verify 0-DRC")
     synth.add_argument("--session", help="Optional explicit JLCEDA Pro sessionId for --apply-live")
+    synth.add_argument("--project", help="Optional project name/title filter when multiple JLCEDA windows are open")
     synth.add_argument("--current-project", action="store_true", help="Draw into the currently open project instead of creating a new one")
     synth.set_defaults(func=cmd_synth_sch)
 
     tidy = sub.add_parser("tidy", help="Audit and auto-optimize an existing live JLCEDA Pro schematic to eliminate label overlaps & grid warnings")
     tidy.add_argument("--session", help="Optional explicit JLCEDA Pro sessionId")
+    tidy.add_argument("--project", help="Optional project name/title filter when multiple JLCEDA windows are open")
     tidy.add_argument("--out", "-o", required=True, help="Output directory for before/after screenshots, IR equivalence diff, and report")
     tidy.set_defaults(func=cmd_tidy)
 
