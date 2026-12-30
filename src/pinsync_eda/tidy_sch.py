@@ -1378,8 +1378,8 @@ function rectIntersects(a, b) {
 async function exportPngB64(name) {
   try {
     const blob = await Promise.race([
-      eda.sch_ManufactureData.getPngFile(name, 2),
-      new Promise((resolve) => setTimeout(() => resolve(null), 15000)),
+      eda.sch_ManufactureData.getPngFile(name, 1),
+      new Promise((resolve) => setTimeout(() => resolve(null), 20000)),
     ]);
     if (!blob) return '';
     return await new Promise((resolve) => {
@@ -2287,6 +2287,17 @@ def plan_relayout_from_ir(ir: HardwareIR) -> dict[str, Any]:
         raw_clusters = [cl for cl in raw_clusters if cl not in passive_solos]
         raw_clusters.insert(0, merged_passives)
 
+    # Merge multiple passive-only Power/Reset clusters that map to the exact same module title
+    pwr_rst_clusters = [
+        cl for cl in raw_clusters
+        if all(d.upper().startswith(("C", "R")) for d in cl)
+        and _infer_cluster_title_py(cl, ir) == "电源去耦与复位电路"
+    ]
+    if len(pwr_rst_clusters) >= 2:
+        merged_pr = sorted(d for cl in pwr_rst_clusters for d in cl)
+        raw_clusters = [cl for cl in raw_clusters if cl not in pwr_rst_clusters]
+        raw_clusters.insert(0, merged_pr)
+
     # Order modules: Power/Input -> Hub MCU -> I2C/Main ICs -> Peripherals
     def module_rank(des_list: list[str]) -> tuple[int, str]:
         title = _infer_cluster_title_py(des_list, ir)
@@ -2379,8 +2390,8 @@ if (TARGET_PAGE && String(TARGET_PAGE).toLowerCase() !== 'all') {
 const sch = chosenEntry.sch;
 const page = chosenEntry.page;
 const tabId = await eda.dmt_EditorControl.openDocument(page.uuid);
-if (tabId) await eda.dmt_EditorControl.waitForDocumentReady(tabId, 60000);
-await eda.sch_Document.waitForAllDocsConsistent({ timeoutMs: 30000 });
+if (tabId) await eda.dmt_EditorControl.waitForDocumentReady(tabId, 30000);
+await eda.sch_Document.waitForAllDocsConsistent({ timeoutMs: 12000 });
 
 const identity = { projectId: projInfo.uuid, schematicName: sch.name, pageName: page.name };
 const snap5 = (v) => Math.round(Number(v) / (DRAFTING.fineGridStep || 5)) * (DRAFTING.fineGridStep || 5);
@@ -2389,8 +2400,8 @@ const snap10 = (v) => Math.round(Number(v) / (DRAFTING.gridStep || 10)) * (DRAFT
 async function exportPngB64(name) {
   try {
     const blob = await Promise.race([
-      eda.sch_ManufactureData.getPngFile(name, 2),
-      new Promise((resolve) => setTimeout(() => resolve(null), 15000)),
+      eda.sch_ManufactureData.getPngFile(name, 1),
+      new Promise((resolve) => setTimeout(() => resolve(null), 20000)),
     ]);
     if (!blob) return '';
     return await new Promise((resolve) => {
@@ -2418,19 +2429,26 @@ const parts = (await eda.sch_PrimitiveComponent.getAll('part')) || [];
 const partIds = new Set(parts.map(p => p.getState_PrimitiveId()));
 const flagIds = new Set(oldFlags.map(f => f.getState_PrimitiveId()));
 const oldAttrs = (await eda.sch_PrimitiveAttribute.getAll()) || [];
+const removedNlIds = new Set();
 for (const a of oldAttrs) {
   const pid = typeof a.getState_ParentPrimitiveId === 'function' ? a.getState_ParentPrimitiveId() : null;
   const k = String(a.getState_Key() || '').toLowerCase();
   const v = String(a.getState_Value() || '');
   if ((!pid || (!partIds.has(pid) && !flagIds.has(pid))) && k === 'name' && v && !v.startsWith('={')) {
-    await eda.sch_SourcePrimitiveAttribute.removeNetLabel({ ...identity, primitiveId: a.getState_PrimitiveId() });
+    const nlId = pid || a.getState_PrimitiveId();
+    if (nlId && !removedNlIds.has(nlId)) {
+      removedNlIds.add(nlId);
+      await eda.sch_SourcePrimitiveAttribute.removeNetLabel({ ...identity, primitiveId: nlId });
+    }
   }
 }
 for (const f of oldFlags) {
   await eda.sch_SourcePrimitiveComponent.removeNetFlag({ ...identity, primitiveId: f.getState_PrimitiveId() });
 }
 
-// 2. Reposition each part neatly inside its allocated two-row A4 slot
+// 2. Reposition each part neatly inside its allocated two-row A4 slot using canvas modify()
+// IMPORTANT: Use `sch_PrimitiveComponent.modify(id, { x, y, rotation })` rather than `sch_SourcePrimitiveComponent.update`
+// so JLCEDA Pro v4.1.148 preserves Device/Footprint/Library bindings (0 MISSDEVICE / MISSFOOTPRINT DRC).
 const partByDes = new Map();
 for (const p of parts) {
   partByDes.set(String(p.getState_Designator() || ''), p);
@@ -2440,28 +2458,27 @@ for (const mod of RELAYOUT_PLAN.modules) {
   const validDes = (mod.designators || []).filter(d => partByDes.has(d));
   const count = validDes.length;
   if (count === 0) continue;
-  const cols = Math.min(count, Math.max(1, Math.floor((tb.maxX - tb.minX - 40) / 110)));
+  const cols = Math.min(count, Math.max(1, Math.floor((tb.maxX - tb.minX - 75) / 100)));
   const rows = Math.ceil(count / cols);
-  const cellW = (tb.maxX - tb.minX - 40) / cols;
-  const cellH = (tb.maxY - tb.minY - 40) / rows;
+  const cellW = (tb.maxX - tb.minX - 75) / cols;
+  const cellH = (tb.maxY - tb.minY - 50) / rows;
   for (let i = 0; i < count; i += 1) {
     const des = validDes[i];
     const p = partByDes.get(des);
     const col = i % cols;
     const row = Math.floor(i / cols);
-    const tx = snap10(tb.minX + 20 + cellW * (col + 0.5));
-    const ty = snap10(tb.maxY - 20 - cellH * (row + 0.5));
+    const tx = snap10(tb.minX + 30 + cellW * (col + 0.5));
+    const ty = snap10(tb.maxY - 25 - cellH * (row + 0.5));
     const rot = typeof p.getState_Rotation === 'function' ? Number(p.getState_Rotation() || 0) : 0;
-    await eda.sch_SourcePrimitiveComponent.update({
-      ...identity,
-      primitiveId: p.getState_PrimitiveId(),
+    await eda.sch_PrimitiveComponent.modify(p.getState_PrimitiveId(), {
       x: tx,
       y: ty,
       rotation: rot,
     });
   }
 }
-await eda.sch_Document.waitForAllDocsConsistent({ timeoutMs: 25000 });
+await eda.sch_Document.save();
+await eda.sch_Document.waitForAllDocsConsistent({ timeoutMs: 12000 });
 
 // 3. Reconnect every pin cleanly to its exact original net from RELAYOUT_PLAN.pinNets
 const isPowerNet = (n) => /^(VBUS|VBAT|VCC|VDD|VIN|VOUT|VSYS|3V3|5V|12V|1V8)/i.test(String(n || ''));
@@ -2480,7 +2497,8 @@ async function addL(net, x, y, am) {
   const sx = snap5(x), sy = snap5(y);
   const r = await eda.sch_SourcePrimitiveAttribute.addNetLabel({ ...identity, net, x: sx, y: sy, rotation: 0, mirror: false });
   if (!r.ok) throw new Error('addL failed: ' + r.error.message);
-  desiredAligns.push({ net, x: sx, y: sy, alignMode: am });
+  const parentId = r.value && r.value.primitiveId ? String(r.value.primitiveId) : '';
+  desiredAligns.push({ parentId, net, x: sx, y: sy, alignMode: am });
 }
 async function addF(type, net, x, y) {
   const r = await eda.sch_SourcePrimitiveComponent.addNetFlag({ ...identity, type, net, x: snap5(x), y: snap5(y), rotation: 0, mirror: false });
@@ -2521,37 +2539,62 @@ for (const [des, p] of partByDes.entries()) {
   }
 }
 
-await eda.sch_Document.waitForAllDocsConsistent({ timeoutMs: 25000 });
+await eda.sch_Document.waitForAllDocsConsistent({ timeoutMs: 12000 });
 let labelsAligned = 0;
 if (desiredAligns.length > 0) {
   const gap = Number(DRAFTING.netLabelAnchorGap ?? 4);
-  const allNl = (await eda.sch_PrimitiveAttribute.getAll()) || [];
   const used = new Set();
-  for (const t of desiredAligns) {
-    const m = allNl.find(a =>
-      !used.has(a.getState_PrimitiveId()) &&
-      String(a.getState_Key() || '').toLowerCase() === 'name' &&
-      String(a.getState_Value() || '') === t.net &&
-      Math.hypot(Number(a.getState_X()) - t.x, Number(a.getState_Y()) - t.y) <= 4
-    );
-    if (m) {
-      used.add(m.getState_PrimitiveId());
-      const dx = (t.alignMode === 7 || t.alignMode === 8 || t.alignMode === 9) ? -gap : gap;
-      await eda.sch_PrimitiveAttribute.modify(m.getState_PrimitiveId(), { x: t.x + dx, y: t.y, alignMode: t.alignMode });
-      labelsAligned += 1;
+  const pendingTargets = desiredAligns.map(t => ({ ...t, _done: false }));
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const allNl = (await eda.sch_PrimitiveAttribute.getAll()) || [];
+    const curParts = (await eda.sch_PrimitiveComponent.getAll('part')) || [];
+    const curFlags = (await eda.sch_PrimitiveComponent.getAll('netflag')) || [];
+    const curPartIds = new Set(curParts.map(p => p.getState_PrimitiveId()));
+    const curFlagIds = new Set(curFlags.map(f => f.getState_PrimitiveId()));
+    const standaloneNl = allNl.filter(a => {
+      const pid = typeof a.getState_ParentPrimitiveId === 'function' ? a.getState_ParentPrimitiveId() : null;
+      return (!pid || (!curPartIds.has(pid) && !curFlagIds.has(pid))) && String(a.getState_Key() || '').toLowerCase() === 'name';
+    });
+    for (const t of pendingTargets) {
+      if (t._done) continue;
+      let m = null;
+      if (t.parentId) {
+        m = standaloneNl.find(a =>
+          !used.has(a.getState_PrimitiveId()) &&
+          typeof a.getState_ParentPrimitiveId === 'function' &&
+          String(a.getState_ParentPrimitiveId() || '') === t.parentId
+        );
+      }
+      if (!m) {
+        m = standaloneNl.find(a =>
+          !used.has(a.getState_PrimitiveId()) &&
+          String(a.getState_Value() || '') === t.net &&
+          Math.hypot(Number(a.getState_X()) - t.x, Number(a.getState_Y()) - t.y) <= 15
+        );
+      }
+      if (m) {
+        used.add(m.getState_PrimitiveId());
+        t._done = true;
+        const dx = (t.alignMode === 7 || t.alignMode === 8 || t.alignMode === 9) ? -gap : gap;
+        await eda.sch_PrimitiveAttribute.modify(m.getState_PrimitiveId(), { x: t.x + dx, y: t.y, alignMode: t.alignMode });
+        labelsAligned += 1;
+      }
     }
+    if (pendingTargets.every(t => t._done)) break;
+    await new Promise(resolve => setTimeout(resolve, 450));
+    await eda.sch_Document.waitForAllDocsConsistent({ timeoutMs: 12000 });
   }
-  await eda.sch_Document.waitForAllDocsConsistent({ timeoutMs: 20000 });
+  await eda.sch_Document.waitForAllDocsConsistent({ timeoutMs: 12000 });
 }
 
 const attrPass = await repositionCollidingComponentAttributes();
 if (attrPass.count > 0) {
-  await eda.sch_Document.waitForAllDocsConsistent({ timeoutMs: 20000 });
+  await eda.sch_Document.waitForAllDocsConsistent({ timeoutMs: 12000 });
 }
 const framePass = await drawModularCircuitFrames(RELAYOUT_PLAN.modules);
 
 await eda.sch_Document.save();
-const consistent = await eda.sch_Document.waitForAllDocsConsistent({ timeoutMs: 20000 });
+const consistent = await eda.sch_Document.waitForAllDocsConsistent({ timeoutMs: 12000 });
 const afterDrc = await eda.sch_Drc.check(true, false, true);
 const afterPngB64 = await exportPngB64('pinsync_relayout_after');
 
@@ -2585,7 +2628,7 @@ def tidy_live_schematic(
     project_hint: str | None = None,
     page_name: str | None = None,
     relayout: bool = False,
-    timeout_s: int = 120,
+    timeout_s: int = 180,
 ) -> TidyReport:
     """Audit and auto-tidy (or --relayout) an existing live JLCEDA Pro schematic with electrical equivalence proof."""
     binary = detect_eda_binary()

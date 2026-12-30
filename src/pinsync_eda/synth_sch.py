@@ -50,6 +50,7 @@ LCSC_PARTS = {
     "RES_100K_0805": "C149504",
     "LED_RED_0805": "C84256",
     "NPN_S8050": "C2146",
+    "DIODE_SS14": "C2480",
     "BME280": "C92489",
     "HDR_2P": "C131337",
     "HDR_4P": "C9900236824",
@@ -133,6 +134,8 @@ class SynthReport:
     live_lint_warnings: int | None = None
     live_diff_errors: int | None = None
     live_screenshot_path: str = ""
+    labels_desired: int = 0
+    labels_aligned: int = 0
     converged: bool = False
 
     def to_dict(self) -> dict[str, Any]:
@@ -239,15 +242,24 @@ def _plan_blocks(
 ) -> list[SynthBlock]:
     """Group firmware signals into modular schematic circuit blocks."""
     mcu_lower = mcu.lower()
+    min_sys_des = ["U1", "C1", "C2", "R1", "C3"]
+    r_idx = 2  # R1 reserved for reset pull-up
+    if mcu_lower.startswith("stm32"):
+        min_sys_des.append("R2")  # R2 reserved for STM32 BOOT0 10kOhm pull-down
+        r_idx = 3
     blocks: list[SynthBlock] = [
-        SynthBlock(kind="mcu_min_sys", label="MCU Minimum System (Decoupling + Reset RC)", designators=["U1", "C1", "C2", "R1", "C3"])
+        SynthBlock(
+            kind="mcu_min_sys",
+            label="MCU Minimum System (Decoupling + Reset RC" + (" + BOOT0 Pull-Down)" if mcu_lower.startswith("stm32") else ")"),
+            designators=min_sys_des,
+        )
     ]
     by_role = {role: net for net, role, _ in signals}
     consumed_nets: set[str] = set()
-    r_idx = 2  # R1 reserved for reset pull-up
     j_idx = 1
     h_idx = 1
     q_idx = 1
+    d_idx = 1
     led_idx = 1
     u_idx = 2
 
@@ -384,14 +396,15 @@ def _plan_blocks(
             blocks.append(
                 SynthBlock(
                     kind="actuator_driver",
-                    label=f"NPN S8050 Low-Side Driver ({net})",
+                    label=f"NPN S8050 Low-Side Driver + Flyback Diode ({net})",
                     signals={"CTRL": net},
-                    designators=[f"R{r_idx}", f"Q{q_idx}", f"H{h_idx}"],
+                    designators=[f"R{r_idx}", f"Q{q_idx}", f"H{h_idx}", f"D{d_idx}"],
                 )
             )
             r_idx += 1
             q_idx += 1
             h_idx += 1
+            d_idx += 1
         elif _ADC_HINT_RE.search(net):
             blocks.append(
                 SynthBlock(
@@ -454,6 +467,8 @@ def _build_target_ir(
     if mcu_lower.startswith(("stm32", "rp2040")):
         u1_pins.append(add_ep("SWDIO", "U1", "4", "SWDIO"))
         u1_pins.append(add_ep("SWCLK", "U1", "5", "SWCLK"))
+    if mcu_lower.startswith("stm32"):
+        u1_pins.append(add_ep("BOOT0", "U1", "6", "BOOT0"))
     for idx, (net, _role, gpio) in enumerate(signals, start=10):
         u1_pins.append(add_ep(net, "U1", str(idx), gpio, gpio=gpio))
 
@@ -478,15 +493,18 @@ def _build_target_ir(
         )
     )
 
-    # Decoupling & Reset RC
+    # Decoupling, Reset RC & STM32 BOOT0 10kOhm Pull-Down
     reset_r_val = "100kOhm" if mcu_lower.startswith("esp32") else "10kOhm"
     reset_r_lcsc = LCSC_PARTS["RES_100K_0805"] if mcu_lower.startswith("esp32") else LCSC_PARTS["RES_10K_0805"]
-    for des, val, n1, n2, lcsc in (
+    min_passives: list[tuple[str, str, str, str, str]] = [
         ("C1", "10uF", "3V3", "GND", LCSC_PARTS["CAP_10UF_0805"]),
         ("C2", "100nF", "3V3", "GND", LCSC_PARTS["CAP_100NF_0805"]),
         ("R1", reset_r_val, "3V3", reset_net, reset_r_lcsc),
         ("C3", "100nF", reset_net, "GND", LCSC_PARTS["CAP_100NF_0805"]),
-    ):
+    ]
+    if mcu_lower.startswith("stm32"):
+        min_passives.append(("R2", "10kOhm", "BOOT0", "GND", LCSC_PARTS["RES_10K_0805"]))
+    for des, val, n1, n2, lcsc in min_passives:
         components.append(
             ComponentIR(
                 designator=des,
@@ -657,7 +675,7 @@ def _build_target_ir(
                 )
             )
         elif blk.kind == "actuator_driver":
-            r_des, q_des, h_des = blk.designators
+            r_des, q_des, h_des, d_des = blk.designators
             ctrl = blk.signals["CTRL"]
             base_net = f"{q_des}_BASE"
             col_net = f"{q_des}_COLL"
@@ -701,6 +719,18 @@ def _build_target_ir(
                     pins=[add_ep("3V3", h_des, "1", "1"), add_ep(col_net, h_des, "2", "2")],
                 )
             )
+            components.append(
+                ComponentIR(
+                    designator=d_des,
+                    name="SS14",
+                    device="SS14",
+                    value="SS14",
+                    footprint="SMA",
+                    role="diode",
+                    properties={"Supplier Part": LCSC_PARTS["DIODE_SS14"]},
+                    pins=[add_ep("3V3", d_des, "1", "K"), add_ep(col_net, d_des, "2", "A")],
+                )
+            )
         elif blk.kind == "adc_divider":
             r_top, r_bot, j_bat = blk.designators
             adc_net = blk.signals["ADC"]
@@ -739,25 +769,6 @@ def _build_target_ir(
                     properties={"Supplier Part": LCSC_PARTS["HDR_2P"]},
                     pins=[add_ep("VBAT", j_bat, "1", "1"), add_ep("GND", j_bat, "2", "2")],
                 )
-            )
-        elif blk.kind == "actuator_driver":
-            sig = blk.signals.get("CTRL", "LOAD")
-            title = "蜂鸣器三极管驱动" if any(k in sig.upper() for k in ("BUZZER", "BEEP")) else (
-                "继电器三极管驱动" if "RELAY" in sig.upper() else "NPN 负载驱动电路"
-            )
-            slot = LayoutSlot(
-                slot_id=f"driver_{idx}",
-                title=title,
-                row=1,
-                min_x=0,
-                min_y=row1_y0,
-                max_x=0,
-                max_y=row1_y1,
-                min_width=180,
-                weight=0.95,
-                kind="actuator_driver",
-                block_indices=[idx],
-                designators=list(blk.designators),
             )
         elif blk.kind == "gpio_hdr":
             j = blk.designators[0]
@@ -917,10 +928,11 @@ def plan_layout_slots(blocks: list[SynthBlock], *, mcu: str = "esp32-wroom-32") 
     oled_idx = next((i for i, b in enumerate(blocks) if b.kind == "i2c_oled_hdr"), None)
 
     consumed: set[int] = set()
+    power_reset_des = [d for d in blocks[0].designators if d != "U1"]
     top_items: list[LayoutSlot] = [
         LayoutSlot(
             slot_id="power_reset",
-            title="电源去耦与复位电路",
+            title="电源去耦与复位电路" if not mcu.lower().startswith("stm32") else "电源去耦与复位/BOOT",
             row=0,
             min_x=0,
             min_y=row0_y0,
@@ -930,7 +942,7 @@ def plan_layout_slots(blocks: list[SynthBlock], *, mcu: str = "esp32-wroom-32") 
             weight=1.0,
             kind="power_reset",
             block_indices=[0],
-            designators=["C1", "C2", "R1", "C3"],
+            designators=power_reset_des,
         ),
         LayoutSlot(
             slot_id="mcu_core",
@@ -1147,71 +1159,6 @@ def plan_layout_slots(blocks: list[SynthBlock], *, mcu: str = "esp32-wroom-32") 
                 block_indices=[idx],
                 designators=list(blk.designators),
             )
-        elif blk.kind == "swd_hdr":
-            j = blk.designators[0]
-            pins = [
-                add_ep("3V3", j, "1", "3V3"),
-                add_ep("GND", j, "2", "GND"),
-                add_ep("SWDIO", j, "3", "SWDIO"),
-                add_ep("SWCLK", j, "4", "SWCLK"),
-            ]
-            components.append(
-                ComponentIR(
-                    designator=j,
-                    name=blk.label,
-                    device="HDR-M_2.54_1x4P",
-                    value="4P",
-                    footprint="HDR-TH_4P",
-                    role="connector",
-                    properties={"Supplier Part": LCSC_PARTS["HDR_4P"]},
-                    pins=pins,
-                )
-            )
-        elif blk.kind == "actuator_driver":
-            r_des, q_des, h_des = blk.designators
-            ctrl = blk.signals["CTRL"]
-            base_net = f"{q_des}_BASE"
-            col_net = f"{q_des}_COLL"
-            components.append(
-                ComponentIR(
-                    designator=r_des,
-                    name="1kOhm",
-                    device="0805W8F1001T5E",
-                    value="1kOhm",
-                    footprint="R0805",
-                    role="passive",
-                    properties={"Supplier Part": LCSC_PARTS["RES_1K_0805"]},
-                    pins=[add_ep(ctrl, r_des, "2", "2"), add_ep(base_net, r_des, "1", "1")],
-                )
-            )
-            components.append(
-                ComponentIR(
-                    designator=q_des,
-                    name="S8050",
-                    device="S8050",
-                    value="S8050",
-                    footprint="SOT-23",
-                    role="transistor",
-                    properties={"Supplier Part": LCSC_PARTS["NPN_S8050"]},
-                    pins=[
-                        add_ep(base_net, q_des, "1", "B"),
-                        add_ep("GND", q_des, "2", "E"),
-                        add_ep(col_net, q_des, "3", "C"),
-                    ],
-                )
-            )
-            components.append(
-                ComponentIR(
-                    designator=h_des,
-                    name=blk.label,
-                    device="B2B-PH-K-S(LF)(SN)",
-                    value="2P",
-                    footprint="HDR-TH_2P",
-                    role="connector",
-                    properties={"Supplier Part": LCSC_PARTS["HDR_2P"]},
-                    pins=[add_ep("3V3", h_des, "1", "1"), add_ep(col_net, h_des, "2", "2")],
-                )
-            )
         elif blk.kind == "adc_divider":
             slot = LayoutSlot(
                 slot_id=f"adc_{idx}",
@@ -1393,12 +1340,17 @@ if (shouldClearPageInPlace) {{
   const partIds = new Set(oldParts.map(p => p.getState_PrimitiveId()));
   const flagIds = new Set(oldFlags.map(f => f.getState_PrimitiveId()));
   const oldAttrs = (await eda.sch_PrimitiveAttribute.getAll()) || [];
+  const removedNlIds = new Set();
   for (const a of oldAttrs) {{
     const pid = typeof a.getState_ParentPrimitiveId === 'function' ? a.getState_ParentPrimitiveId() : null;
     const k = String(a.getState_Key() || '').toLowerCase();
     const v = String(a.getState_Value() || '');
     if ((!pid || (!partIds.has(pid) && !flagIds.has(pid))) && k === 'name' && v && !v.startsWith('={{')) {{
-      await eda.sch_SourcePrimitiveAttribute.removeNetLabel({{ ...identity, primitiveId: a.getState_PrimitiveId() }});
+      const nlId = pid || a.getState_PrimitiveId();
+      if (nlId && !removedNlIds.has(nlId)) {{
+        removedNlIds.add(nlId);
+        await eda.sch_SourcePrimitiveAttribute.removeNetLabel({{ ...identity, primitiveId: nlId }});
+      }}
     }}
   }}
   for (const f of oldFlags) {{
@@ -1481,7 +1433,8 @@ async function addLabel(net, x, y, alignMode = null) {{
   }});
   if (!res.ok) throw new Error(`addLabel(${{net}}) failed: ${{res.error.message}}`);
   if (alignMode !== null && DRAFTING.outwardNetLabelAlignment) {{
-    desiredNetLabelAligns.push({{ x: sx, y: sy, net, alignMode }});
+    const parentId = res.value && res.value.primitiveId ? String(res.value.primitiveId) : '';
+    desiredNetLabelAligns.push({{ parentId, x: sx, y: sy, net, alignMode }});
   }}
 }}
 
@@ -1530,10 +1483,12 @@ for (const slot of SPEC.slots) {{
   const cy = (slot.min_y + slot.max_y) / 2;
 
   if (slot.kind === 'power_reset') {{
-    // Textbook Power Decoupling Bus (C1 // C2 with 1 shared 3V3 T-bar + 1 shared GND) + Vertical EN Reset RC (R1 over C3 + horizontal T-tap!)
-    const c1X = snap10(cx - 75);
-    const c2X = c1X + 60;
-    const rcX = snap10(cx + 45);
+    // Textbook Power Decoupling Bus (C1 // C2 with 1 shared 3V3 T-bar + 1 shared GND) + Vertical EN/NRST Reset RC (+ STM32 BOOT0 10kOhm Pull-Down!)
+    const mcuLow = String(SPEC.mcu || 'esp32').toLowerCase();
+    const hasBoot0 = mcuLow.startsWith('stm32');
+    const c1X = snap10(hasBoot0 ? (cx - 105) : (cx - 75));
+    const c2X = c1X + (hasBoot0 ? 45 : 60);
+    const rcX = snap10(hasBoot0 ? (cx + 5) : (cx + 45));
     const capY = snap10(cy);
 
     const c1 = await addPart(SPEC.lcsc.CAP_10UF_0805, 'C1', c1X, capY, 90);
@@ -1555,7 +1510,6 @@ for (const slot of SPEC.slots) {{
     await addFlag('Ground', 'GND', midCapX, busBotY - 20, 0);
 
     // Vertical Reset RC: R1 directly above C3, horizontal T-tap rightwards -> crisp outward reset NetLabel (zero label on wire!)
-    const mcuLow = String(SPEC.mcu || 'esp32').toLowerCase();
     const resetNet = mcuLow.startsWith('esp32') ? 'ESP_EN' : (mcuLow.startsWith('stm32') ? 'NRST' : 'MCU_RUN');
     const resetRLcsc = mcuLow.startsWith('esp32') ? SPEC.lcsc.RES_100K_0805 : SPEC.lcsc.RES_10K_0805;
     const rEn = await addPart(resetRLcsc, 'R1', rcX, capY + 40, 90);
@@ -1569,10 +1523,22 @@ for (const slot of SPEC.slots) {{
     await addWire([[rTop.x, rTop.y], [rTop.x, rTop.y + 20]]);
     await addFlag('Power', '3V3', rTop.x, rTop.y + 20, 0);
     queueJunctionWire([[rBot.x, rBot.y], [cTop.x, cTop.y]]);
-    queueJunctionWire([[rcX, midY], [rcX + 25, midY]]);
-    queuePostJunctionLabel(resetNet, rcX + 25, midY, rightAlignMode);
+    queueJunctionWire([[rcX, midY], [rcX + 20, midY]]);
+    queuePostJunctionLabel(resetNet, rcX + 20, midY, rightAlignMode);
     await addWire([[cBot.x, cBot.y], [cBot.x, cBot.y - 20]]);
     await addFlag('Ground', 'GND', cBot.x, cBot.y - 20, 0);
+
+    // STM32F103 BOOT0 10kOhm Pull-Down to GND (production-grade boot strapping instead of hard GND short)
+    if (hasBoot0) {{
+      const bootX = snap10(rcX + 65);
+      const rBoot = await addPart(SPEC.lcsc.RES_10K_0805, 'R2', bootX, capY - 15, 90);
+      const bTop = rBoot.pins.reduce((a, b) => (a.y >= b.y ? a : b));
+      const bBot = rBoot.pins.reduce((a, b) => (a.y < b.y ? a : b));
+      await addWire([[bTop.x, bTop.y], [bTop.x, bTop.y + 20], [bTop.x + 15, bTop.y + 20]]);
+      await addLabel('BOOT0', bTop.x + 15, bTop.y + 20, rightAlignMode);
+      await addWire([[bBot.x, bBot.y], [bBot.x, bBot.y - 20]]);
+      await addFlag('Ground', 'GND', bBot.x, bBot.y - 20, 0);
+    }}
   }} else if (slot.kind === 'mcu_core') {{
     const mcuLow = String(SPEC.mcu || 'esp32').toLowerCase();
     const u1X = snap10(cx);
@@ -1641,7 +1607,7 @@ for (const slot of SPEC.slots) {{
           else if (/^(NRST|RESET|RUN)$/.test(pname)) net = resetNet;
           else if (pname.includes('SWDIO') || pname === 'PA13') net = 'SWDIO';
           else if (pname.includes('SWCLK') || pname === 'PA14') net = 'SWCLK';
-          else if (pname === 'BOOT0') net = 'GND';
+          else if (pname === 'BOOT0') net = 'BOOT0';
         }}
         if (net) {{
           await stubPin(pin, net, 20);
@@ -1817,15 +1783,15 @@ for (const slot of SPEC.slots) {{
     await stubPin(j.byNum['3'], 'SWDIO');
     await stubPin(j.byNum['4'], 'SWCLK');
   }} else if (slot.kind === 'actuator_driver') {{
-    // Textbook Compact NPN S8050 Low-Side Driver (CTRL -> R_base -> Q_npn -> H_load -> 3V3 / GND, 0 crossings!)
+    // Textbook Compact NPN S8050 Low-Side Driver + Parallel SS14 Flyback Diode (CTRL -> R_base -> Q_npn -> H_load || D_flyback -> 3V3 / GND, 0 crossings!)
     const blk = SPEC.blocks[slot.block_indices[0]];
-    const [rDes, qDes, hDes] = blk.designators;
+    const [rDes, qDes, hDes, dDes] = blk.designators;
     const baseX = snap10(slot.min_x + 20);
-    const qX = snap5(baseX + 45);
+    const qX = snap5(baseX + 40);
     const qY = snap10(cy - 35);
     const rPart = await addPart(SPEC.lcsc.RES_1K_0805, rDes, baseX, qY + 20, 90);
     const qPart = await addPart(SPEC.lcsc.NPN_S8050, qDes, qX, qY, 0);
-    const hPart = await addPart(SPEC.lcsc.HDR_2P, hDes, qX + 20, qY + 50, 0);
+    const hPart = await addPart(SPEC.lcsc.HDR_2P, hDes, qX + 15, qY + 50, 0);
 
     const rTop = rPart.pins.reduce((a, b) => (a.y >= b.y ? a : b));
     const rBot = rPart.pins.reduce((a, b) => (a.y < b.y ? a : b));
@@ -1834,6 +1800,23 @@ for (const slot of SPEC.slots) {{
     const qC = qPart.byNum['3'];
     const h1 = hPart.byNum['1'];
     const h2 = hPart.byNum['2'];
+
+    // Place SS14 flyback diode vertically parallel to H_load (Cathode K at top -> 3V3, Anode A at bottom -> Q1 Collector)
+    const dX = snap5(h1.x + 30);
+    const dY = snap5((h1.y + h2.y) / 2);
+    let dPart = await addPart(SPEC.lcsc.DIODE_SS14, dDes, dX, dY, 90);
+    const isCathodePin = (p) => /^(-|K|C|1)$/i.test(String(p.pinName || '').trim()) || String(p.pinNumber) === '1';
+    let dK = dPart.pins.find(isCathodePin) || dPart.pins[0];
+    let dA = dPart.pins.find(p => p !== dK) || dPart.pins[1];
+    if (dK.y < dA.y) {{
+      // Auto-flip to 270 deg cleanly via remove + re-add so Device/Footprint bindings stay 100% intact
+      await eda.sch_SourcePrimitiveComponent.remove({{ ...identity, primitiveId: dPart.primitiveId }});
+      dPart = await addPart(SPEC.lcsc.DIODE_SS14, dDes, dX, dY, 270);
+      dK = dPart.pins.find(isCathodePin) || dPart.pins[0];
+      dA = dPart.pins.find(p => p !== dK) || dPart.pins[1];
+    }}
+    const dTop = dPart.pins.reduce((a, b) => (a.y >= b.y ? a : b));
+    const dBot = dPart.pins.reduce((a, b) => (a.y < b.y ? a : b));
 
     // CTRL signal enters top of R_base via crisp L-tap clear of 3V3 T-bar on right
     const ctrlY = snap5(slot.max_y - 40);
@@ -1844,11 +1827,14 @@ for (const slot of SPEC.slots) {{
     // Q1 Emitter -> GND symbol (clear above slot.min_y)
     await addWire([[qE.x, qE.y], [qE.x, qE.y - 20]]);
     await addFlag('Ground', 'GND', qE.x, qE.y - 20, 0);
-    // Q1 Collector -> H_load Pin 2 (low-side switch)
-    await addWire([[qC.x, qC.y], [h2.x, qC.y], [h2.x, h2.y]]);
-    // H_load Pin 1 -> 3V3 Power T-bar on right (clear of CTRL text)
-    await addWire([[h1.x, h1.y], [h1.x + 15, h1.y], [h1.x + 15, ctrlY + 5]]);
-    await addFlag('Power', '3V3', h1.x + 15, ctrlY + 5, 0);
+    // Q1 Collector -> H_load Pin 2 -> D_flyback Anode (real T-junction, 0 DRC)
+    queueJunctionWire([[qC.x, qC.y], [h2.x, qC.y], [h2.x, h2.y]]);
+    queueJunctionWire([[h2.x, h2.y], [dBot.x, h2.y], [dBot.x, dBot.y]]);
+    // H_load Pin 1 -> D_flyback Cathode -> 3V3 Power T-bar (real T-junction, 0 DRC)
+    const pwrBusY = snap5(Math.max(h1.y, dTop.y) + 10);
+    queueJunctionWire([[h1.x, h1.y], [h1.x, pwrBusY], [dTop.x, pwrBusY], [dTop.x, dTop.y]]);
+    queueJunctionWire([[dTop.x, pwrBusY], [dTop.x, ctrlY + 5]]);
+    await addFlag('Power', '3V3', dTop.x, ctrlY + 5, 0);
   }} else if (slot.kind === 'gpio_hdr') {{
     // 2P Header (Buzzer / Relay / GPIO): Pin 1 outward signal stub, Pin 2 down to real Ground symbol clear of Name text!
     const blk = SPEC.blocks[slot.block_indices[0]];
@@ -1946,26 +1932,55 @@ for (const lbl of pendingPostJunctionLabels) {{
 await eda.sch_Document.waitForAllDocsConsistent({{ timeoutMs: 15000 }});
 
 // Phase 3: Align all outward NetLabels (RIGHT_MIDDLE on left stubs, LEFT_MIDDLE on right stubs, +4u anchor gap)
+// Uses exact parentPrimitiveId match first (with coordinate fallback + up to 3 sync retries) so in-place redraws never miss labels!
+let labelsAligned = 0;
 if (desiredNetLabelAligns.length > 0) {{
   const gap = DRAFTING.outwardNetLabelAlignment ? Number(DRAFTING.netLabelAnchorGap ?? 4) : 0;
-  const allNl = (await eda.sch_PrimitiveAttribute.getAll()) || [];
   const usedIds = new Set();
-  for (const target of desiredNetLabelAligns) {{
-    const m = allNl.find(a =>
-      !usedIds.has(a.getState_PrimitiveId()) &&
-      String(a.getState_Key() || '').toLowerCase() === 'name' &&
-      String(a.getState_Value() || '') === target.net &&
-      Math.hypot(Number(a.getState_X()) - target.x, Number(a.getState_Y()) - target.y) <= 4
-    );
-    if (m) {{
-      usedIds.add(m.getState_PrimitiveId());
-      const dx = (target.alignMode === 7 || target.alignMode === 8 || target.alignMode === 9) ? -gap : gap;
-      await eda.sch_PrimitiveAttribute.modify(m.getState_PrimitiveId(), {{
-        x: target.x + dx,
-        y: target.y,
-        alignMode: target.alignMode,
-      }});
+  const pendingTargets = desiredNetLabelAligns.map((t, idx) => ({{ ...t, _idx: idx, _done: false }}));
+  for (let attempt = 0; attempt < 3; attempt += 1) {{
+    const allNl = (await eda.sch_PrimitiveAttribute.getAll()) || [];
+    const curParts = (await eda.sch_PrimitiveComponent.getAll('part')) || [];
+    const curFlags = (await eda.sch_PrimitiveComponent.getAll('netflag')) || [];
+    const curPartIds = new Set(curParts.map(p => p.getState_PrimitiveId()));
+    const curFlagIds = new Set(curFlags.map(f => f.getState_PrimitiveId()));
+    const standaloneNlAttrs = allNl.filter(a => {{
+      const pid = typeof a.getState_ParentPrimitiveId === 'function' ? a.getState_ParentPrimitiveId() : null;
+      return (!pid || (!curPartIds.has(pid) && !curFlagIds.has(pid))) && String(a.getState_Key() || '').toLowerCase() === 'name';
+    }});
+
+    for (const target of pendingTargets) {{
+      if (target._done) continue;
+      let m = null;
+      if (target.parentId) {{
+        m = standaloneNlAttrs.find(a =>
+          !usedIds.has(a.getState_PrimitiveId()) &&
+          typeof a.getState_ParentPrimitiveId === 'function' &&
+          String(a.getState_ParentPrimitiveId() || '') === target.parentId
+        );
+      }}
+      if (!m) {{
+        m = standaloneNlAttrs.find(a =>
+          !usedIds.has(a.getState_PrimitiveId()) &&
+          String(a.getState_Value() || '') === target.net &&
+          Math.hypot(Number(a.getState_X()) - target.x, Number(a.getState_Y()) - target.y) <= 15
+        );
+      }}
+      if (m) {{
+        usedIds.add(m.getState_PrimitiveId());
+        target._done = true;
+        const dx = (target.alignMode === 7 || target.alignMode === 8 || target.alignMode === 9) ? -gap : gap;
+        await eda.sch_PrimitiveAttribute.modify(m.getState_PrimitiveId(), {{
+          x: target.x + dx,
+          y: target.y,
+          alignMode: target.alignMode,
+        }});
+        labelsAligned += 1;
+      }}
     }}
+    if (pendingTargets.every(t => t._done)) break;
+    await new Promise(resolve => setTimeout(resolve, 450));
+    await eda.sch_Document.waitForAllDocsConsistent({{ timeoutMs: 20000 }});
   }}
   await eda.sch_Document.waitForAllDocsConsistent({{ timeoutMs: 15000 }});
 }}
@@ -2009,6 +2024,8 @@ return {{
   drc,
   frameCount: framePass && Array.isArray(framePass.modules) ? framePass.modules.length : 0,
   frames: framePass ? framePass.modules : [],
+  labelsDesired: desiredNetLabelAligns.length,
+  labelsAligned,
   pngB64,
 }};
 """
@@ -2126,6 +2143,8 @@ def synthesize_schematic_from_firmware(
         report.live_applied = True
         report.live_project_name = str(val.get("friendlyName", ""))
         report.live_drc_count = int(val.get("drcCount", -1))
+        report.labels_desired = int(val.get("labelsDesired", 0))
+        report.labels_aligned = int(val.get("labelsAligned", 0))
 
         png_b64 = str(val.get("pngB64", ""))
         if png_b64:

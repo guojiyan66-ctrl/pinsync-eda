@@ -47,7 +47,19 @@ class TestAdvancedCapabilities(unittest.TestCase):
             self.assertIn("STM32F103C8T6", script)
             self.assertIn("C8734", script)
             self.assertIn("NPN_S8050", script)
+            self.assertIn("DIODE_SS14", script)
+            self.assertIn("C2480", script)
+            self.assertIn("BOOT0", script)
+            self.assertIn("parentId", script)
             self.assertIn("swd_hdr", script)
+            # Verify IR contains both SS14 flyback diode and STM32 BOOT0 10k pull-down
+            comp_des = {c.designator: c for c in ir.components}
+            self.assertIn("D1", comp_des)
+            self.assertEqual(comp_des["D1"].device, "SS14")
+            self.assertIn("R2", comp_des)
+            boot0_nets = [n for n in ir.nets if n.name == "BOOT0"]
+            self.assertEqual(len(boot0_nets), 1)
+            self.assertEqual({e.designator for e in boot0_nets[0].endpoints}, {"U1", "R2"})
 
     def test_rp2040_synthesis_with_swd_and_buzzer_driver(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
