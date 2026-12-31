@@ -5,7 +5,7 @@
 > 参赛话题：`#嘉立创EDA AI生态热身赛`  
 > 参赛赛道：AI Agent 赛道（对应官方选题 #11：嵌入式开发 AI 助手）  
 > 目标版本：嘉立创 EDA 专业版（JLCEDA Pro）v4.1.118+（已全链路实测 v4.1.148）  
-> 回归测试：**73/73 单元测试通过**（含全量 12 个 JLCEDA JS 模板 `node --check` 语法与 Stage-1→Stage-2 严序门禁 + 13 项原理图几何门禁 + 10 项 PCB DFM 审计与自动分房预布局测试） · **零第三方必需依赖** · **原生 stdio MCP Server（13 个工具）** · **5 大厂商模型 5/5 实测通过**
+> 回归测试：**74/74 单元测试通过**（含全量 12 个 JLCEDA JS 模板 `node --check` 语法与 Stage-1→Stage-2 严序门禁 + 13 项原理图几何门禁 + 10 项 PCB DFM 审计与自动分房预布局测试） · **零第三方必需依赖** · **原生 stdio MCP Server（13 个工具）** · **5 大厂商模型 5/5 实测通过**
 
 ---
 
@@ -96,7 +96,9 @@ pinsync synth-sch --firmware examples/case7_stm32_smart_controller/stm32_control
 pinsync pcb-audit --live --schematic tmp/stm32_br/synth_ir.json --format markdown
 ```
 
-![STM32可打板级码生图真机实测](./docs/images/live_synth_stm32_boardready.png)
+| STM32F103 `--board-ready`（26 器件 / 9 模块 · Pass-0 收敛 · 0 DRC · 0 Diff） | RP2040 `--board-ready`（57 脚 + 12MHz + W25Q128 · Pass-0 收敛 · 0 DRC · 0 Diff） |
+|---|---|
+| ![STM32可打板级码生图真机实测](./docs/images/live_synth_stm32_boardready.png) | ![RP2040可打板级码生图真机实测](./docs/images/live_synth_rp2040_boardready.png) |
 
 > 同步真机实测 `PCB_Document.importChanges()` 导入 `PCB1`（26 封装 / 125 焊盘）后直接执行 `pinsync pcb-audit --live --schematic`：实测精准展平 JLCEDA 原生 3 级 DRC 树（提取 `SMD Pad (3V3): U3_8` 等逐焊盘详情并按类聚拢）、统计 `72` 条未布飞线、实测去耦电容到 `U2` 电源焊盘与 `Y1` 晶振到 `U1` 主控的毫米级距离、校验原理图 ↔ PCB `26/26` 器件 0 缺漏，并自动按网络连接输出 5 组 PCB 分房建议。
 

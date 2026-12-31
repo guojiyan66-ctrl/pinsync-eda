@@ -7,9 +7,10 @@ import shutil
 import tempfile
 import unittest
 
-from pinsync_eda.diff_engine import apply_firmware_pin_fixes, diff_schematic_and_firmware
+from pinsync_eda.diff_engine import apply_firmware_pin_fixes, canonical_gpio_name, diff_schematic_and_firmware
 from pinsync_eda.extractors import extract_eprj3
 from pinsync_eda.firmware_parser import parse_firmware_file
+from pinsync_eda.ir import ComponentIR, HardwareIR, NetIR, PinRef
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
@@ -62,6 +63,45 @@ static const int MAX_TRACKS = 400;
             self.assertEqual(by_sym["I2C1_SDA"], "PB7")
             self.assertEqual(by_sym["STATUS_LED_PIN"], "GPIO13")
             self.assertNotIn("MAX_TRACKS", by_sym)
+
+    def test_rp2040_gp_and_gpio_alias_match_without_false_mismatch(self) -> None:
+        self.assertEqual(canonical_gpio_name("GP4"), "GPIO4")
+        self.assertEqual(canonical_gpio_name("GPIO25"), "GPIO25")
+        self.assertEqual(canonical_gpio_name("PA13"), "PA13")
+        ir = HardwareIR(
+            project_name="RP2040_Test",
+            source_kind="lceda-cli",
+            source_path="live",
+            components=[
+                ComponentIR(
+                    designator="U1",
+                    name="RP2040",
+                    role="mcu",
+                    pins=[
+                        PinRef("U1", "6", "GPIO4", "GPIO4"),
+                        PinRef("U1", "7", "GPIO5", "GPIO5"),
+                        PinRef("U1", "37", "GPIO25", "GPIO25"),
+                    ],
+                )
+            ],
+            nets=[
+                NetIR(name="I2C_SDA", endpoints=[PinRef("U1", "6", "GPIO4", "GPIO4")]),
+                NetIR(name="I2C_SCL", endpoints=[PinRef("U1", "7", "GPIO5", "GPIO5")]),
+                NetIR(name="STATUS_LED", endpoints=[PinRef("U1", "37", "GPIO25", "GPIO25")]),
+            ],
+        )
+        sample = """
+#define I2C_SDA_PIN GP4
+#define I2C_SCL_PIN GP5
+#define STATUS_LED_PIN GP25
+"""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            hdr = Path(tmpdir) / "rp2040_pins.h"
+            hdr.write_text(sample, encoding="utf-8")
+            res = diff_schematic_and_firmware(ir, hdr)
+            self.assertTrue(res.passed, msg=res.to_markdown())
+            self.assertEqual(res.error_count, 0)
+            self.assertEqual(res.matched_count, 3)
 
 
 if __name__ == "__main__":

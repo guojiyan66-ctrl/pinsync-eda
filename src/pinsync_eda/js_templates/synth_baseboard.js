@@ -104,7 +104,9 @@ if (shouldClearPageInPlace) {
   const oldTexts = (await eda.sch_PrimitiveText.getAll()) || [];
   if (oldTexts.length) await eda.sch_PrimitiveText.delete(oldTexts.map(t => t.getState_PrimitiveId()));
   const oldWires = (await eda.sch_PrimitiveWire.getAll()) || [];
-  if (oldWires.length) await eda.sch_PrimitiveWire.delete(oldWires.map(w => w.getState_PrimitiveId()));
+  for (const w of oldWires) {
+    await eda.sch_SourcePrimitiveWire.remove({ ...identity, primitiveId: w.getState_PrimitiveId() });
+  }
   const oldFlags = (await eda.sch_PrimitiveComponent.getAll('netflag')) || [];
   const oldParts = (await eda.sch_PrimitiveComponent.getAll('part')) || [];
   const oldPartIds = new Set(oldParts.map(p => p.getState_PrimitiveId()));
@@ -123,8 +125,12 @@ if (shouldClearPageInPlace) {
       }
     }
   }
-  const compIdsToDelete = [...oldFlags, ...oldParts].map(c => c.getState_PrimitiveId());
-  if (compIdsToDelete.length) await eda.sch_PrimitiveComponent.delete(compIdsToDelete);
+  for (const f of oldFlags) {
+    await eda.sch_SourcePrimitiveComponent.removeNetFlag({ ...identity, primitiveId: f.getState_PrimitiveId() });
+  }
+  for (const p of oldParts) {
+    await eda.sch_SourcePrimitiveComponent.remove({ ...identity, primitiveId: p.getState_PrimitiveId() });
+  }
   await eda.sch_Document.waitForAllDocsConsistent({ timeoutMs: 15000 });
 }
 

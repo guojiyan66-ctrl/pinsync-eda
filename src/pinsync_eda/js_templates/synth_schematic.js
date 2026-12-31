@@ -138,7 +138,9 @@ if (shouldClearPageInPlace) {
   const oldTexts = (await eda.sch_PrimitiveText.getAll()) || [];
   if (oldTexts.length) await eda.sch_PrimitiveText.delete(oldTexts.map(t => t.getState_PrimitiveId()));
   const oldWires = (await eda.sch_PrimitiveWire.getAll()) || [];
-  if (oldWires.length) await eda.sch_PrimitiveWire.delete(oldWires.map(w => w.getState_PrimitiveId()));
+  for (const w of oldWires) {
+    await eda.sch_SourcePrimitiveWire.remove({ ...identity, primitiveId: w.getState_PrimitiveId() });
+  }
   const oldFlags = (await eda.sch_PrimitiveComponent.getAll('netflag')) || [];
   const oldParts = (await eda.sch_PrimitiveComponent.getAll('part')) || [];
   const partIds = new Set(oldParts.map(p => p.getState_PrimitiveId()));
@@ -157,8 +159,12 @@ if (shouldClearPageInPlace) {
       }
     }
   }
-  const compIdsToDelete = [...oldFlags, ...oldParts].map(c => c.getState_PrimitiveId());
-  if (compIdsToDelete.length) await eda.sch_PrimitiveComponent.delete(compIdsToDelete);
+  for (const f of oldFlags) {
+    await eda.sch_SourcePrimitiveComponent.removeNetFlag({ ...identity, primitiveId: f.getState_PrimitiveId() });
+  }
+  for (const p of oldParts) {
+    await eda.sch_SourcePrimitiveComponent.remove({ ...identity, primitiveId: p.getState_PrimitiveId() });
+  }
   await eda.sch_Document.waitForAllDocsConsistent({ timeoutMs: 15000 });
 }
 
@@ -423,8 +429,9 @@ for (const slot of SPEC.slots) {
           : (mcuLow.startsWith('stm32') ? SPEC.lcsc.STM32F103C8T6 : SPEC.lcsc.RP2040));
       const resetNet = mcuLow.startsWith('esp32') ? 'ESP_EN' : (mcuLow.startsWith('stm32') ? 'NRST' : 'MCU_RUN');
       const isRp2040 = mcuLow.startsWith('rp2040');
-      const mcuCenterY = isRp2040 ? snap10(slot.min_y + 215) : snap10(slot.min_y + 160);
-      const u1 = await addPart(mcuLcsc, 'U1', u1X, mcuCenterY, 0);
+      const mcuCenterX = isRp2040 ? snap10(u1X - 15) : u1X;
+      const mcuCenterY = isRp2040 ? snap10(slot.min_y + 205) : snap10(slot.min_y + 160);
+      const u1 = await addPart(mcuLcsc, 'U1', mcuCenterX, mcuCenterY, 0);
       const top3v3Pins = [];
       for (const pin of u1.pins) {
         const pname = String(pin.pinName || '').toUpperCase().trim();
@@ -649,12 +656,14 @@ for (const slot of SPEC.slots) {
   } else if (slot.kind === 'swd_hdr') {
     // 4-Pin SWD Debug Header (3V3 T-bar UP, GND, SWDIO, SWCLK)
     const blk = SPEC.blocks[slot.block_indices[0]];
+    const compactSwd = (slot.max_y - slot.min_y) < 175;
     const jX = snap10(cx + 30);
-    const jY = snap5Odd(cy);
+    const jY = snap5Odd(compactSwd ? cy - 10 : cy);
     const j = await addPart(SPEC.lcsc.HDR_4P, blk.designators[0], jX, jY, 0);
     const p1 = j.byNum['1'];
-    await addWire([[p1.x, p1.y], [p1.x - 20, p1.y], [p1.x - 20, p1.y + 25]]);
-    await addFlag('Power', '3V3', p1.x - 20, p1.y + 25, 0);
+    const pwrLift = compactSwd ? 15 : 25;
+    await addWire([[p1.x, p1.y], [p1.x - 20, p1.y], [p1.x - 20, p1.y + pwrLift]]);
+    await addFlag('Power', '3V3', p1.x - 20, p1.y + pwrLift, 0);
     await stubPin(j.byNum['2'], 'GND');
     await stubPin(j.byNum['3'], 'SWDIO');
     await stubPin(j.byNum['4'], 'SWCLK');
@@ -669,7 +678,7 @@ for (const slot of SPEC.slots) {
     const qY = compactAct ? snap5(slot.min_y + 45) : snap10(cy - 35);
     const rPart = await addPart(SPEC.lcsc.RES_1K_0805, rDes, baseX, qY + 20, 90);
     const qPart = await addPart(SPEC.lcsc.NPN_S8050, qDes, qX, qY, 0);
-    const hPart = await addPart(SPEC.lcsc.HDR_2P, hDes, qX + 15, qY + (compactAct ? 45 : 55), 0);
+    const hPart = await addPart(SPEC.lcsc.HDR_2P, hDes, qX + 15, qY + (compactAct ? 40 : 55), 0);
 
     const rTop = rPart.pins.reduce((a, b) => (a.y >= b.y ? a : b));
     const rBot = rPart.pins.reduce((a, b) => (a.y < b.y ? a : b));
@@ -860,29 +869,41 @@ for (const slot of SPEC.slots) {
     }
     const c1 = await addPart(SPEC.lcsc.CAP_22PF_0805, blk.designators[1], snap10(cx - 50), snap10(cy - 35), 90);
     const c2 = await addPart(SPEC.lcsc.CAP_22PF_0805, blk.designators[2], snap10(cx + 50), snap10(cy - 35), 90);
-    for (const [capPart, sigNet] of [[c1, xinNet], [c2, xoutXtalNet]]) {
-      const ct = capPart.pins.reduce((a, b) => (a.y >= b.y ? a : b));
-      const cb = capPart.pins.reduce((a, b) => (a.y < b.y ? a : b));
-      await addWire([[ct.x, ct.y], [ct.x, ct.y + 15], [ct.x + 15, ct.y + 15]]);
-      await addLabel(sigNet, ct.x + 15, ct.y + 15, rightAlignMode);
-      await addWire([[cb.x, cb.y], [cb.x, cb.y - 15]]);
-      await addFlag('Ground', 'GND', cb.x, cb.y - 15, 0);
-    }
+    const c1t = c1.pins.reduce((a, b) => (a.y >= b.y ? a : b));
+    const c1b = c1.pins.reduce((a, b) => (a.y < b.y ? a : b));
+    await addWire([[c1t.x, c1t.y], [c1t.x, c1t.y + 15], [c1t.x + 15, c1t.y + 15]]);
+    await addLabel(xinNet, c1t.x + 15, c1t.y + 15, rightAlignMode);
+    await addWire([[c1b.x, c1b.y], [c1b.x, c1b.y - 15]]);
+    await addFlag('Ground', 'GND', c1b.x, c1b.y - 15, 0);
+
+    const c2t = c2.pins.reduce((a, b) => (a.y >= b.y ? a : b));
+    const c2b = c2.pins.reduce((a, b) => (a.y < b.y ? a : b));
+    await addWire([[c2b.x, c2b.y], [c2b.x, c2b.y - 15]]);
+    await addFlag('Ground', 'GND', c2b.x, c2b.y - 15, 0);
+
     if (hasDamp) {
-      // Place 1k damping resistor vertically in the center between C6 and C7 so stubs never hit C6/C7!
+      // Place 1k damping resistor vertically between C6 and C7; wire R4 top to C7 top via a crisp
+      // orthogonal bridge (RES & CAP have different pin heights!) with upward XOUT_XTAL T-tap.
       const rDamp = await addPart(SPEC.lcsc.RES_1K_0805, blk.designators[3], snap10(cx), snap10(cy - 35), 90);
       const rT = rDamp.pins.reduce((a, b) => (a.y >= b.y ? a : b));
       const rB = rDamp.pins.reduce((a, b) => (a.y < b.y ? a : b));
-      await addWire([[rT.x, rT.y], [rT.x, rT.y + 10], [rT.x + 10, rT.y + 10]]);
-      await addLabel(xoutNet, rT.x + 10, rT.y + 10, rightAlignMode);
+      const topBusY = snap5(Math.max(rT.y, c2t.y) + 10);
+      const tapX = snap5(rT.x + 15);
+      const tapY = snap5(topBusY + 10);
+      queueJunctionWire([[rT.x, rT.y], [rT.x, topBusY], [c2t.x, topBusY], [c2t.x, c2t.y]]);
+      queueJunctionWire([[tapX, topBusY], [tapX, tapY], [tapX + 5, tapY]]);
+      queuePostJunctionLabel(xoutXtalNet, tapX + 5, tapY, rightAlignMode);
       await addWire([[rB.x, rB.y], [rB.x, rB.y - 10], [rB.x + 10, rB.y - 10]]);
-      await addLabel(xoutXtalNet, rB.x + 10, rB.y - 10, rightAlignMode);
+      await addLabel(xoutNet, rB.x + 10, rB.y - 10, rightAlignMode);
+    } else {
+      await addWire([[c2t.x, c2t.y], [c2t.x, c2t.y + 15], [c2t.x - 15, c2t.y + 15]]);
+      await addLabel(xoutXtalNet, c2t.x - 15, c2t.y + 15, leftAlignMode);
     }
   } else if (slot.kind === 'qspi_flash') {
-    // RP2040 W25Q128JVSIQ QSPI Boot Flash + local 100nF decoupling capacitor (generous right margin clear of QSPI labels!)
+    // RP2040 W25Q128JVSIQ QSPI Boot Flash + local 100nF decoupling capacitor (centered cleanly inside frame!)
     const blk = SPEC.blocks[slot.block_indices[0]];
     const [uFlDes, cFlDes] = blk.designators;
-    const uFl = await addPart(SPEC.lcsc.FLASH_W25Q128, uFlDes, snap10(cx + 15), snap10(cy + 40), 0);
+    const uFl = await addPart(SPEC.lcsc.FLASH_W25Q128, uFlDes, snap10(cx + 5), snap10(cy + 40), 0);
     const numToNet = {
       '1': 'QSPI_SS', '2': 'QSPI_SD1', '3': 'QSPI_SD2', '4': 'GND',
       '5': 'QSPI_SD0', '6': 'QSPI_SCLK', '7': 'QSPI_SD3', '8': '3V3',

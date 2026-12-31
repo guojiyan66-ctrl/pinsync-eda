@@ -1538,8 +1538,8 @@ def plan_layout_slots(blocks: list[SynthBlock], *, mcu: str = "esp32-wroom-32") 
     if mcu.lower().startswith("rp2040"):
         mcu_slot = next((s for s in packed_top if s.kind == "mcu_core"), None)
         if mcu_slot is not None:
-            mcu_slot.min_y = 345
-            mcu_slot.max_y = 805
+            mcu_slot.min_y = 335
+            mcu_slot.max_y = 795
             row1_x1 = min(canvas_x1, mcu_slot.min_x - gutter)
             # Re-split bot_all against narrowed row1_x1 so Row 1 never overlaps tall RP2040 mcu_core
             row1_items = []
@@ -1920,9 +1920,9 @@ def synthesize_schematic_from_firmware(
                     "--code-file",
                     str(script_path).replace("\\", "/"),
                     "--timeout",
-                    "300000",
+                    "360000",
                 ],
-                timeout=315,
+                timeout=375,
             )
             if not invoked.get("ok"):
                 raise RuntimeError(f"Live schematic synthesis failed: {invoked.get('error')}")

@@ -47,6 +47,15 @@ def canonical_signal_key(name: str) -> str:
     return clean
 
 
+def canonical_gpio_name(gpio: str) -> str:
+    """Normalize equivalent MCU GPIO aliases (e.g. RP2040 GP4 <-> GPIO4)."""
+    clean = gpio.strip().upper()
+    m = re.fullmatch(r"GP(\d{1,2})", clean)
+    if m:
+        return f"GPIO{m.group(1)}"
+    return clean
+
+
 @dataclass
 class DiffItem:
     code: str  # PIN_SWAP | PIN_MISMATCH | FIRMWARE_ONLY_PIN | SCHEMATIC_UNMAPPED_PIN
@@ -163,7 +172,7 @@ def diff_schematic_and_firmware(
     """Compare schematic HardwareIR against firmware pin bindings (preprocessor-aware)."""
     fw_bindings = parse_firmware_path(firmware_path, defines=defines, pio_env=pio_env)
     sch_by_sig = _extract_schematic_gpio_map(ir)
-    sch_gpio_to_sig = {gpio: (sig, net) for sig, (net, gpio) in sch_by_sig.items()}
+    sch_gpio_to_sig = {canonical_gpio_name(gpio): (sig, net) for sig, (net, gpio) in sch_by_sig.items()}
 
     fw_by_sig: dict[str, FirmwarePinBinding] = {}
     for b in fw_bindings:
@@ -177,9 +186,10 @@ def diff_schematic_and_firmware(
 
     for sig, binding in fw_by_sig.items():
         loc = f"{binding.file}:{binding.line}"
+        fw_gpio_norm = canonical_gpio_name(binding.gpio)
         if sig in sch_by_sig:
             net_name, sch_gpio = sch_by_sig[sig]
-            if sch_gpio == binding.gpio:
+            if canonical_gpio_name(sch_gpio) == fw_gpio_norm:
                 matched_pairs.append(
                     {
                         "signal": sig,
@@ -192,8 +202,8 @@ def diff_schematic_and_firmware(
                 mismatches[sig] = (net_name, sch_gpio, binding)
         else:
             # Check whether this firmware GPIO connects to any schematic net under a different name
-            if binding.gpio in sch_gpio_to_sig:
-                other_sig, other_net = sch_gpio_to_sig[binding.gpio]
+            if fw_gpio_norm in sch_gpio_to_sig:
+                other_sig, other_net = sch_gpio_to_sig[fw_gpio_norm]
                 matched_pairs.append(
                     {
                         "signal": other_sig,
@@ -224,7 +234,11 @@ def diff_schematic_and_firmware(
         loc = f"{binding.file}:{binding.line}"
         swap_partner = None
         for other_sig, (_other_net, other_sch_gpio, other_binding) in mismatches.items():
-            if other_sig != sig and binding.gpio == other_sch_gpio and sch_gpio == other_binding.gpio:
+            if (
+                other_sig != sig
+                and canonical_gpio_name(binding.gpio) == canonical_gpio_name(other_sch_gpio)
+                and canonical_gpio_name(sch_gpio) == canonical_gpio_name(other_binding.gpio)
+            ):
                 swap_partner = other_binding.symbol
                 break
 
