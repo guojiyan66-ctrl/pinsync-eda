@@ -1,6 +1,17 @@
-async function repositionCollidingComponentAttributes() {
+async function repositionCollidingComponentAttributes(moduleGroups = null, extraFlatWires = null) {
   if (!DRAFTING.repositionCollidingComponentAttributes) {
     return { count: 0, moved: [] };
+  }
+
+  const moduleBoxByDes = new Map();
+  if (Array.isArray(moduleGroups)) {
+    for (const grp of moduleGroups) {
+      if (grp && grp.targetBox && Array.isArray(grp.designators)) {
+        for (const d of grp.designators) {
+          moduleBoxByDes.set(String(d || '').trim(), grp.targetBox);
+        }
+      }
+    }
   }
 
   const snapGrid = (v) => Math.round(Number(v) / (DRAFTING.fineGridStep || 5)) * (DRAFTING.fineGridStep || 5);
@@ -104,6 +115,14 @@ async function repositionCollidingComponentAttributes() {
             wireBoxes.push(segBox(pts[i], pts[i + 1], wireMargin, wireMargin));
           }
         }
+      }
+    }
+  }
+  if (Array.isArray(extraFlatWires)) {
+    for (const flat of extraFlatWires) {
+      if (!Array.isArray(flat) || flat.length < 4) continue;
+      for (let i = 0; i + 3 < flat.length; i += 2) {
+        wireBoxes.push(segBox([Number(flat[i]), Number(flat[i + 1])], [Number(flat[i + 2]), Number(flat[i + 3])], wireMargin, wireMargin));
       }
     }
   }
@@ -235,8 +254,19 @@ async function repositionCollidingComponentAttributes() {
 
   const placedAttrBoxes = [];
 
-  function isAttrClear(rect) {
+  function isAttrClear(rect, moduleBox = null) {
     if (rect.minX < 25 || rect.minY < 25) return false;
+    if (moduleBox) {
+      const mPad = 4;
+      if (
+        rect.minX < Number(moduleBox.minX) + mPad ||
+        rect.maxX > Number(moduleBox.maxX) - mPad ||
+        rect.minY < Number(moduleBox.minY) + mPad ||
+        rect.maxY > Number(moduleBox.maxY) - mPad
+      ) {
+        return false;
+      }
+    }
     for (const b of wireBoxes) if (rectHit(rect, b)) return false;
     for (const b of pinLeadBoxes) if (rectHit(rect, b)) return false;
     for (const b of bodyBoxes) if (rectHit(rect, b)) return false;
@@ -258,8 +288,9 @@ async function repositionCollidingComponentAttributes() {
     if (!part) continue;
     const text = resolveText(attr.parentId, attr.rawVal);
     if (!text) continue;
+    const moduleBox = moduleBoxByDes.get(part.designator) || null;
     const curRect = attrRect(attr.x, attr.y, text);
-    if (isAttrClear(curRect)) {
+    if (isAttrClear(curRect, moduleBox)) {
       placedAttrBoxes.push(curRect);
       continue;
     }
@@ -277,6 +308,19 @@ async function repositionCollidingComponentAttributes() {
       seen.add(k);
       candidates.push({ x: sx, y: sy, dist: Math.hypot(sx - attr.x, sy - attr.y) });
     };
+
+    // 0. If constrained by moduleBox, include cleanly centered & left-fitted slots inside moduleBox
+    if (moduleBox) {
+      const boxMinX = Number(moduleBox.minX) + 8;
+      const boxMaxX = Number(moduleBox.maxX) - 8;
+      const centerFitX = Math.max(boxMinX, Math.min(boxMaxX - w, (boxMinX + boxMaxX - w) / 2));
+      const rightFitX = Math.max(boxMinX, boxMaxX - w);
+      for (const fy of [attr.y, bbox.minY - 15, bbox.minY - 25, bbox.minY - 35, bbox.maxY + 10, Number(moduleBox.minY) + 8]) {
+        pushCand(centerFitX, fy);
+        pushCand(boxMinX, fy);
+        pushCand(rightFitX, fy);
+      }
+    }
 
     // 1. Horizontal slides along the current row (e.g., sliding TP4056-42-ESOP8 right past Pin 3 vertical wire)
     for (const dx of [10, 20, 30, 40, 50, 60, 70, 80, -10, -20, -30, -40, -50, -60, -80, -100, -120]) {
@@ -311,9 +355,19 @@ async function repositionCollidingComponentAttributes() {
     let chosen = null;
     for (const cand of candidates) {
       const r = attrRect(cand.x, cand.y, text);
-      if (isAttrClear(r)) {
+      if (isAttrClear(r, moduleBox)) {
         chosen = { ...cand, rect: r };
         break;
+      }
+    }
+    // Fallback without moduleBox strict check only if no candidate fits inside moduleBox at all
+    if (!chosen && moduleBox) {
+      for (const cand of candidates) {
+        const r = attrRect(cand.x, cand.y, text);
+        if (isAttrClear(r, null)) {
+          chosen = { ...cand, rect: r };
+          break;
+        }
       }
     }
 

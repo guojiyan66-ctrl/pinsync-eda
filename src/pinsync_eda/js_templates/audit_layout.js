@@ -105,18 +105,41 @@ for (const w of allWires) {
 }
 
 const partDesById = new Map();
+const partPropsById = new Map();
 for (const p of parts) {
-  partDesById.set(p.getState_PrimitiveId(), String(p.getState_Designator() || ''));
+  const pid = p.getState_PrimitiveId();
+  partDesById.set(pid, String(p.getState_Designator() || ''));
+  const props = {};
+  for (const a of allAttrs) {
+    const apid = typeof a.getState_ParentPrimitiveId === 'function' ? a.getState_ParentPrimitiveId() : null;
+    if (apid !== pid) continue;
+    const ak = String(a.getState_Key() || '').trim();
+    const av = String(a.getState_Value() || '').trim();
+    if (ak && av && !av.startsWith('={')) props[ak.toLowerCase()] = av;
+  }
+  partPropsById.set(pid, props);
+}
+
+function resolveTemplateText(rawVal, pid) {
+  const s = String(rawVal || '').trim();
+  if (!s.startsWith('={') || !s.endsWith('}')) return s;
+  const key = s.slice(2, -1).trim().toLowerCase();
+  const props = (pid && partPropsById.get(pid)) || {};
+  return props[key] || props['manufacturer part'] || props['value'] || '';
 }
 
 const textCollisions = [];
 const netlabelOverlaps = [];
 const attrCollisions = [];
+const netflagCollisions = [];
 const frameEscapes = [];
+const attrFrameEscapes = [];
 const standaloneLabelBoxes = [];
+const visiblePartAttrBoxes = [];
 
-function attrBox(ax, ay, text, am) {
-  const lw = Math.max(14, text.length * charW);
+function attrBox(ax, ay, text, am, isCompAttr = false) {
+  const effectiveCharW = isCompAttr ? Math.min(charW, 5.6) : charW;
+  const lw = Math.max(12, text.length * effectiveCharW);
   if (am === 7 || am === 8 || am === 9) {
     return { minX: ax - lw, minY: ay - 4, maxX: ax, maxY: ay + 4 };
   }
@@ -131,20 +154,25 @@ function attrBox(ax, ay, text, am) {
 
 for (const a of allAttrs) {
   const pid = typeof a.getState_ParentPrimitiveId === 'function' ? a.getState_ParentPrimitiveId() : null;
-  const vis = typeof a.getState_Visible === 'function' ? a.getState_Visible() : true;
-  if (vis === false) continue;
   const k = String(a.getState_Key() || '').toLowerCase();
-  const v = String(a.getState_Value() || '');
+  const isPartAttr = Boolean(pid && partIds.has(pid));
+  const vis = isPartAttr
+    ? (typeof a.getState_ValueVisible === 'function' ? Boolean(a.getState_ValueVisible()) : false)
+    : (typeof a.getState_Visible === 'function' ? a.getState_Visible() !== false : true);
+  if (!vis) continue;
+  const rawV = String(a.getState_Value() || '');
+  const v = isPartAttr ? resolveTemplateText(rawV, pid) : rawV;
   if (!v || v.startsWith('={')) continue;
   const ax = Number(a.getState_X());
   const ay = Number(a.getState_Y());
   if (!Number.isFinite(ax) || !Number.isFinite(ay)) continue;
   const am = typeof a.getState_AlignMode === 'function' ? Number(a.getState_AlignMode() || 3) : 3;
-  const box = attrBox(ax, ay, v, am);
+  const box = attrBox(ax, ay, v, am, isPartAttr);
 
-  if (pid && partIds.has(pid)) {
+  if (isPartAttr) {
     if (k !== 'designator' && k !== 'name' && k !== 'value') continue;
     const ownerDes = partDesById.get(pid) || '';
+    visiblePartAttrBoxes.push({ designator: ownerDes, key: k, text: v, x: ax, y: ay, am, box });
     const inner = shrinkRect(box, 1.5);
     if (inner.maxX <= inner.minX || inner.maxY <= inner.minY) continue;
     for (const bb of bodyBoxes) {
@@ -212,7 +240,34 @@ for (let i = 0; i < standaloneLabelBoxes.length; i += 1) {
   }
 }
 
-// 4. Component-outside-module-frame check (Rule 10)
+// 3b. Power/Ground NetFlag symbol body vs component body collision check (Rule 11)
+for (const f of flags) {
+  const fx = Number(f.getState_X());
+  const fy = Number(f.getState_Y());
+  if (!Number.isFinite(fx) || !Number.isFinite(fy)) continue;
+  const fnet = String(
+    (typeof f.getState_Net === 'function' ? f.getState_Net() : '') ||
+    (typeof f.getState_Name === 'function' ? f.getState_Name() : '') ||
+    'FLAG'
+  );
+  const isGnd = /^(A|D|P)?GND\d*$|^VSS\d*$/i.test(fnet.trim());
+  const fbox = isGnd
+    ? { minX: fx - 9, minY: fy - 14, maxX: fx + 9, maxY: fy + 1 }
+    : { minX: fx - 9, minY: fy - 1, maxX: fx + 9, maxY: fy + 18 };
+  for (const bb of bodyBoxes) {
+    if (rectHit(fbox, bb)) {
+      netflagCollisions.push({
+        flagNet: fnet,
+        designator: bb.designator,
+        x: fx,
+        y: fy,
+        message: `Power/Ground symbol '${fnet}' at (${fx},${fy}) collides with component '${bb.designator}' body.`,
+      });
+    }
+  }
+}
+
+// 4. Component & visible component attribute outside-module-frame check (Rules 10 & 12)
 if (frames.length > 0) {
   const fRects = frames.map(f => ({
     title: f.title,
@@ -233,6 +288,20 @@ if (frames.length > 0) {
       });
     }
   }
+  for (const pa of visiblePartAttrBoxes) {
+    const insideAny = fRects.some(
+      fr => pa.box.minX >= fr.minX && pa.box.maxX <= fr.maxX && pa.box.minY >= fr.minY && pa.box.maxY <= fr.maxY
+    );
+    if (!insideAny) {
+      attrFrameEscapes.push({
+        designator: pa.designator,
+        key: pa.key,
+        text: pa.text,
+        box: pa.box,
+        message: `Component attribute '${pa.designator}.${pa.key}' ('${pa.text}') extends outside its enclosing module dashed frame.`,
+      });
+    }
+  }
 }
 
 const drc = await eda.sch_Drc.check(true, false, true);
@@ -244,6 +313,8 @@ return {
   textCollisions,
   netlabelOverlaps,
   attrCollisions,
+  netflagCollisions,
   frameEscapes,
+  attrFrameEscapes,
   drcCount: Array.isArray(drc) ? drc.length : -1,
 };

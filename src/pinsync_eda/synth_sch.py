@@ -1164,7 +1164,7 @@ def plan_layout_slots(blocks: list[SynthBlock], *, mcu: str = "esp32-wroom-32") 
     gutter = 20
     row0_y0, row0_y1 = 470, 790
     row1_y0, row1_y1 = 205, 425
-    row2_y0, row2_y1 = 40, 180
+    row2_y0, row2_y1 = 25, 155
 
     mcu_label = "ESP32 主控核心" if mcu.lower().startswith("esp32") else f"{mcu.upper()} 主控核心"
 

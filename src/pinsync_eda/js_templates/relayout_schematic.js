@@ -268,7 +268,7 @@ if (desiredAligns.length > 0) {
   await eda.sch_Document.waitForAllDocsConsistent({ timeoutMs: 12000 });
 }
 
-const attrPass = await repositionCollidingComponentAttributes();
+const attrPass = await repositionCollidingComponentAttributes(RELAYOUT_PLAN.modules);
 if (attrPass.count > 0) {
   await eda.sch_Document.waitForAllDocsConsistent({ timeoutMs: 12000 });
 }

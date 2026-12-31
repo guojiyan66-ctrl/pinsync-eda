@@ -22,7 +22,7 @@
 - **双通道实质接入嘉立创 EDA（支持多页 `--page`）**：离线通道直读 `.eprj3` / Protel2 `.net` 及原生 `.esch2` **二维几何 Union-Find 连通性求解**（支持端点相连、T 型交点与全局网络合并）；在线通道通过 `lceda-pro` CLI（Source API）实时提取网表、执行 ECO 写回并运行 `sch_Drc.check` 复验；
 - **零幻觉确定性体检 + 语义电压域 ERC（5 大主流 MCU）**：覆盖 **ESP32 / ESP32-S3 / ESP32-C3 / STM32F103C8T6 / RP2040** 规则库；借鉴 `embassy-rs/stm32-data` 内置 **STM32 硬件外设复用矩阵（AF / AFIO Remap 合法性与混用校验）** 与 **5V 耐压（FT）引脚表**，并借鉴 `atopile` / `easyeda-mcp-pro` 实现 **跨电压域语义 ERC**（自动拦截 5V 上拉/过压信号直连 3.3V 非 FT 引脚、ESP32-S3 USB-JTAG 与 Octal PSRAM 冲突及 `--strict-power` 去耦检查）；
 - **可编译 BSP 与真机自愈闭环**：自动生成 `board_pins.h` 与上电自检固件，并调用真实 `arduino-cli` 编译器验证；
-- **双向规范出图 + 10 项几何质检门禁 & PMARS 自动 Refine 自愈闭环（`audit-layout`）**：支持从固件一键生成 0-DRC 规范原理图（`synth-sch`）、存量图美化（`tidy`）、杂乱图全画布模块化重排（`tidy --relayout`）；借鉴 `tscircuit/pmars-layout` 引入 **10 项全量几何门禁 + 自动 Refine 自愈重试闭环**，输出前强制收敛至 **0 DRC + 0 Lint + 0 网表差异 + 0 几何违规**。
+- **双向规范出图 + 12 项几何质检门禁 & PMARS 自动 Refine 自愈闭环（`audit-layout`）**：支持从固件一键生成 0-DRC 规范原理图（`synth-sch`）、存量图美化（`tidy`）、杂乱图全画布模块化重排（`tidy --relayout`）；借鉴 `tscircuit/pmars-layout` 引入 **12 项全量几何门禁（含电源符号撞器件、长型号名捅穿模块框与 32u 中文标题净高）+ 自动 Refine 自愈重试闭环**，输出前强制收敛至 **0 DRC + 0 Lint + 0 网表差异 + 0 几何违规**。
 
 ---
 
@@ -88,7 +88,7 @@ pinsync synth-sch --firmware examples/case7_stm32_smart_controller/stm32_control
 |---|---|
 | ![ESP32气象站](./docs/images/live_synth_weather_station.png) | ![STM32智能控制器](./docs/images/live_synth_stm32_controller.png) |
 
-**可打板级 `--board-ready` 真机实测（`STM32F103 + Type-C 5V→3.3V AMS1117 电源树 + 8MHz 外部晶振 + 双 I²C + SWD + 继电器 S8050/SS14`，26 器件 / 9 模块 · `audit-layout` 10/10 PASS · `0 DRC` · `0 Lint --strict-power` · `0 Diff`）**：
+**可打板级 `--board-ready` 真机实测（`STM32F103 + Type-C 5V→3.3V AMS1117 电源树 + 8MHz 外部晶振 + 双 I²C + SWD + 继电器 S8050/SS14`，26 器件 / 9 模块 · `audit-layout` 12/12 PASS · 2 轮 PMARS Refine 自动收敛 · `0 DRC` · `0 Lint --strict-power` · `0 Diff`）**：
 
 ```bash
 # 一键生成可打板完整最小系统并联动 PCB 导入 + 10 项 DFM 审计
@@ -167,7 +167,7 @@ PinSync-EDA 内置零第三方依赖的 stdio JSON-RPC 2.0 MCP Server（同时�
 | `pinsync_synth_sch` | 5-MCU 可打板级码生图（支持 `--board-ready` 自动生成 Type-C 电源树 + 晶振 + QSPI Flash） |
 | `pinsync_search_part` | 检索声明式立创/JLCPCB 器件库（`rules/lcsc_parts.yaml`，支持按基础库/分类过滤） |
 | `pinsync_tidy` | 存量原理图原地美化或 `--relayout` 全画布重排（含电气等价证明 + PMARS Refine 自愈） |
-| `pinsync_audit_layout` | 只读 10 项几何与视觉质检门禁（框间距、A4 边界、标题栏、碰撞、越界与 DRC） |
+| `pinsync_audit_layout` | 只读 12 项几何与视觉质检门禁（框间距、标题实高、A4 边界、标题栏、标签/属性/电源符号碰撞、器件与文字出框、DRC） |
 | `pinsync_pcb_audit` | 只读 10 项 PCB DFM、布局与 DRC 审计（原生 DRC 树、飞线、去耦电容/晶振距离、丝印压焊盘、JLCPCB 线宽/过孔/板边安全距、封装重叠及原理图 BOM 核对与分房建议） |
 
 ---

@@ -98,7 +98,7 @@ class TestJsTemplateArchitecture(unittest.TestCase):
             self.assertIn('// @include "snippets/attribute_clearance.js"', raw)
             self.assertIn('// @include "snippets/module_framing.js"', raw)
             expanded = load_js_template(rel)
-            self.assertIn("async function repositionCollidingComponentAttributes()", expanded)
+            self.assertIn("async function repositionCollidingComponentAttributes(", expanded)
             self.assertIn("async function drawModularCircuitFrames(", expanded)
 
         self.assertIn("repositionCollidingComponentAttributes", build_attribute_clearance_js_snippet())

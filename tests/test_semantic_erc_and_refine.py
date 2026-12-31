@@ -182,16 +182,29 @@ class TestPlanBTenRuleAuditAndRefinePlanner(unittest.TestCase):
             drc_count=0,
             netlabel_overlaps=[{"a": "I2C_SDA", "b": "I2C_SCL"}],
             attr_collisions=[{"designator": "R1", "key": "designator", "target": "wire"}],
+            netflag_collisions=[{"flagNet": "3V3", "designator": "R5"}],
             frame_escapes=[{"designator": "LED3"}],
+            attr_frame_escapes=[{"designator": "J2", "key": "name", "text": "HDR-M_2.54_1x4P"}],
             project_name="Demo",
             page_name="P1",
         )
         self.assertFalse(audit.passed)
         self.assertEqual(audit.netlabel_overlap_count, 1)
         self.assertEqual(audit.attr_collision_count, 1)
+        self.assertEqual(audit.netflag_collision_count, 1)
         self.assertEqual(audit.frame_escape_count, 1)
+        self.assertEqual(audit.attr_frame_escape_count, 1)
         codes = {v.code for v in audit.violations}
-        self.assertEqual(codes, {"NETLABEL_TEXT_OVERLAP", "COMPONENT_ATTR_COLLISION", "COMPONENT_OUTSIDE_FRAME"})
+        self.assertEqual(
+            codes,
+            {
+                "NETLABEL_TEXT_OVERLAP",
+                "COMPONENT_ATTR_COLLISION",
+                "NETFLAG_BODY_COLLISION",
+                "COMPONENT_OUTSIDE_FRAME",
+                "ATTR_OUTSIDE_FRAME",
+            },
+        )
 
         refined = plan_geometry_refinement(audit)
         self.assertIsNotNone(refined)

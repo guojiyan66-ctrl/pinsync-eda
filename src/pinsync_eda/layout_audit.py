@@ -65,7 +65,9 @@ class LayoutAuditReport:
     text_collision_count: int = 0
     netlabel_overlap_count: int = 0
     attr_collision_count: int = 0
+    netflag_collision_count: int = 0
     frame_escape_count: int = 0
+    attr_frame_escape_count: int = 0
     violations: list[LayoutViolation] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
@@ -79,7 +81,8 @@ class LayoutAuditReport:
             (
                 f"- **Frames Checked**: {self.frame_count} | **DRC**: {self.drc_count if self.drc_count is not None else 'N/A'} | "
                 f"**Label/Body Collisions**: {self.text_collision_count} | **Label/Label Overlaps**: {self.netlabel_overlap_count} | "
-                f"**Attr Collisions**: {self.attr_collision_count} | **Frame Escapes**: {self.frame_escape_count}"
+                f"**Attr Collisions**: {self.attr_collision_count} | **NetFlag Collisions**: {self.netflag_collision_count} | "
+                f"**Frame Escapes**: {self.frame_escape_count} | **Attr Frame Escapes**: {self.attr_frame_escape_count}"
             ),
         ]
         if self.labels_desired > 0:
@@ -125,7 +128,9 @@ def audit_schematic_geometry(
     text_collisions: list[dict[str, Any]] | None = None,
     netlabel_overlaps: list[dict[str, Any]] | None = None,
     attr_collisions: list[dict[str, Any]] | None = None,
+    netflag_collisions: list[dict[str, Any]] | None = None,
     frame_escapes: list[dict[str, Any]] | None = None,
+    attr_frame_escapes: list[dict[str, Any]] | None = None,
     project_name: str = "",
     page_name: str = "",
     drafting_params: dict[str, Any] | None = None,
@@ -135,7 +140,8 @@ def audit_schematic_geometry(
     drafting = get_drafting_params(overrides=drafting_params)
     min_gutter = float(drafting.get("minFrameGutter", 15.0))
     title_block_y = float(drafting.get("titleBlockClearanceY", 205.0))
-    min_vert_gap = float(drafting.get("titleFontSize", 14.0)) + float(drafting.get("titleOffsetY", 5.0)) - 4.0
+    # Bold 14pt CJK headings render ~21u tall above titleOffsetY (5u) -> require >= 32u vertical clearance!
+    min_vert_gap = float(drafting.get("titleFontSize", 14.0)) * 1.5 + float(drafting.get("titleOffsetY", 5.0)) + 6.0
 
     safe_min_x, safe_min_y, safe_max_x, safe_max_y = a4_safe_bounds
     violations: list[LayoutViolation] = []
@@ -268,6 +274,20 @@ def audit_schematic_geometry(
             )
         )
 
+    nf_cols = list(netflag_collisions or [])
+    for nc in nf_cols:
+        violations.append(
+            LayoutViolation(
+                code="NETFLAG_BODY_COLLISION",
+                severity="ERROR",
+                message=str(
+                    nc.get("message")
+                    or f"Power/Ground symbol '{nc.get('flagNet', '?')}' collides with component '{nc.get('designator', '?')}'."
+                ),
+                details=nc,
+            )
+        )
+
     escapes = list(frame_escapes or [])
     for esc in escapes:
         violations.append(
@@ -279,6 +299,20 @@ def audit_schematic_geometry(
                     or f"Component '{esc.get('designator', '?')}' extends outside its module dashed frame."
                 ),
                 details=esc,
+            )
+        )
+
+    attr_escapes = list(attr_frame_escapes or [])
+    for aesc in attr_escapes:
+        violations.append(
+            LayoutViolation(
+                code="ATTR_OUTSIDE_FRAME",
+                severity="ERROR",
+                message=str(
+                    aesc.get("message")
+                    or f"Component attribute '{aesc.get('designator', '?')}.{aesc.get('key', '?')}' extends outside its module dashed frame."
+                ),
+                details=aesc,
             )
         )
 
@@ -308,7 +342,9 @@ def audit_schematic_geometry(
         text_collision_count=len(collisions),
         netlabel_overlap_count=len(nl_overlaps),
         attr_collision_count=len(attr_cols),
+        netflag_collision_count=len(nf_cols),
         frame_escape_count=len(escapes),
+        attr_frame_escape_count=len(attr_escapes),
         violations=violations,
     )
 
@@ -346,7 +382,7 @@ def plan_geometry_refinement(
         next_ov["framePaddingY"] = min(20.0, float(next_ov.get("framePaddingY", base.get("framePaddingY", 12.0))) + 4.0)
         changed = True
 
-    if codes & {"TEXT_COLLISION_DETECTED", "NETLABEL_TEXT_OVERLAP", "COMPONENT_ATTR_COLLISION"}:
+    if codes & {"TEXT_COLLISION_DETECTED", "NETLABEL_TEXT_OVERLAP", "COMPONENT_ATTR_COLLISION", "ATTR_OUTSIDE_FRAME"}:
         next_ov["netLabelAnchorGap"] = min(10.0, float(base.get("netLabelAnchorGap", 4.0)) + 2.0)
         next_ov["wireClearanceMargin"] = min(8.0, float(base.get("wireClearanceMargin", 3.0)) + 2.0)
         next_ov["repositionCollidingComponentAttributes"] = True
@@ -423,7 +459,9 @@ def audit_live_schematic(
         text_collisions=val.get("textCollisions") or [],
         netlabel_overlaps=val.get("netlabelOverlaps") or [],
         attr_collisions=val.get("attrCollisions") or [],
+        netflag_collisions=val.get("netflagCollisions") or [],
         frame_escapes=val.get("frameEscapes") or [],
+        attr_frame_escapes=val.get("attrFrameEscapes") or [],
         project_name=str(val.get("projectName", "")),
         page_name=str(val.get("pageName", "")),
     )

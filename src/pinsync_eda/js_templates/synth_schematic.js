@@ -191,6 +191,9 @@ async function addPart(lcscId, designator, x, y, rotation = 0) {
 // or explicit addNetLabel names the wire, eliminating duplicate overlapping wire text.
 async function addWire(pts) {
   const line = pts.map(([x, y]) => [snap5(x), snap5(y)]);
+  if (line.length === 2 && line[0][0] === line[1][0] && line[0][1] === line[1][1]) {
+    return;
+  }
   const res = await eda.sch_SourcePrimitiveWire.add({ ...identity, line });
   if (!res.ok) throw new Error(`addWire failed: ${res.error.message}`);
 }
@@ -435,7 +438,7 @@ for (const slot of SPEC.slots) {
     const slotH = slot.max_y - slot.min_y;
     const compact = slotH < 260 || slotW < 345;
     const extraW = Math.max(0, slotW - (compact ? 310 : 395));
-    const u2X = snap10(slot.min_x + (compact ? 85 : 105) + extraW / 2);
+    const u2X = snap10(slot.min_x + (compact ? 65 : 105) + extraW / 2);
     const u2Y = snap5Odd(slot.min_y + (compact ? 65 : 115));
     const u2 = await addPart(SPEC.lcsc.BME280, bmeBlk.designators[0], u2X, u2Y, 0);
 
@@ -449,20 +452,23 @@ for (const slot of SPEC.slots) {
     await addWire([[p5.x, p5.y], [p5.x - 20, p5.y], [p5.x - 20, p5.y - 30]]);
     await addFlag('Ground', 'GND', p5.x - 20, p5.y - 30, 0);
 
-    // Right pins: 1=GND(UP-RIGHT to GND), 2=CSB(3V3 UP), 3=SDI(direct->R_sda), 4=SCK(direct->R_scl)
+    // Right pins: 1=GND(UP-RIGHT to GND), 2=CSB(3V3 UP, strictly clear of R_sda), 3=SDI(direct->R_sda), 4=SCK(direct->R_scl)
     const p1 = u2.byNum['1'];
-    await addWire([[p1.x, p1.y], [p1.x + 20, p1.y], [p1.x + 20, p1.y + 40], [p1.x + 35, p1.y + 40], [p1.x + 35, p1.y + 30]]);
-    await addFlag('Ground', 'GND', p1.x + 35, p1.y + 30, 0);
+    const gndDx = compact ? 25 : 35;
+    await addWire([[p1.x, p1.y], [p1.x + (compact ? 15 : 20), p1.y], [p1.x + (compact ? 15 : 20), p1.y + 35], [p1.x + gndDx, p1.y + 35], [p1.x + gndDx, p1.y + 25]]);
+    await addFlag('Ground', 'GND', p1.x + gndDx, p1.y + 25, 0);
 
     const p2 = u2.byNum['2'];
-    await addWire([[p2.x, p2.y], [p2.x + 60, p2.y], [p2.x + 60, p2.y + 50]]);
-    await addFlag('Power', '3V3', p2.x + 60, p2.y + 50, 0);
+    const csbDx = compact ? 50 : 60;
+    const csbDy = compact ? 40 : 50;
+    await addWire([[p2.x, p2.y], [p2.x + csbDx, p2.y], [p2.x + csbDx, p2.y + csbDy]]);
+    await addFlag('Power', '3V3', p2.x + csbDx, p2.y + csbDy, 0);
 
     const p3 = u2.byNum['3']; // SDA
     const p4 = u2.byNum['4']; // SCL
-    const rSdaX = snap5(p3.x + (compact ? 65 : 80));
-    const rSclX = snap5(p3.x + (compact ? 130 : 165));
-    const rY = snap10(p3.y + (compact ? 65 : 95));
+    const rSdaX = snap5(p3.x + (compact ? 75 : 80));
+    const rSclX = snap5(p3.x + (compact ? 135 : 165));
+    const rY = snap10(p3.y + (compact ? 70 : 95));
     const rSda = await addPart(SPEC.lcsc.RES_4K7_0805, pullBlk.designators[0], rSdaX, rY, 90);
     const rScl = await addPart(SPEC.lcsc.RES_4K7_0805, pullBlk.designators[1], rSclX, rY, 90);
     const sdaTop = rSda.pins.reduce((a, b) => (a.y >= b.y ? a : b));
@@ -570,14 +576,14 @@ for (const slot of SPEC.slots) {
     const slotH = slot.max_y - slot.min_y;
     const compactLed = slotH < 175;
     const lx = snap10(slot.min_x + 55);
-    const rPart = await addPart(SPEC.lcsc.RES_1K_0805, blk.designators[0], lx, snap10(cy + (compactLed ? 25 : 40)), 90);
-    const ledPart = await addPart(SPEC.lcsc.LED_RED_0805, blk.designators[1], lx, snap10(cy - (compactLed ? 25 : 30)), 90);
+    const rPart = await addPart(SPEC.lcsc.RES_1K_0805, blk.designators[0], lx, compactLed ? snap5(slot.min_y + 100) : snap10(cy + 40), 90);
+    const ledPart = await addPart(SPEC.lcsc.LED_RED_0805, blk.designators[1], lx, compactLed ? snap5(slot.min_y + 50) : snap10(cy - 30), 90);
     const rTop = rPart.pins.reduce((a, b) => (a.y >= b.y ? a : b));
     const rBot = rPart.pins.reduce((a, b) => (a.y < b.y ? a : b));
     const ledPos = ledPart.pins.find(p => p.pinName === '+' || p.pinNumber === '2') || ledPart.pins[0];
     const ledNeg = ledPart.pins.find(p => p.pinName === '-' || p.pinNumber === '1') || ledPart.pins[1];
-    const topStub = compactLed ? 10 : 15;
-    const gndStub = compactLed ? 15 : 25;
+    const topStub = compactLed ? 5 : 15;
+    const gndStub = compactLed ? 5 : 25;
     await addWire([[rTop.x, rTop.y], [rTop.x, rTop.y + topStub], [rTop.x + 20, rTop.y + topStub]]);
     await addLabel(blk.signals.CTRL, rTop.x + 20, rTop.y + topStub, rightAlignMode);
     await addWire([[rBot.x, rBot.y], [ledPos.x, ledPos.y]]);
@@ -862,81 +868,78 @@ for (const slot of SPEC.slots) {
   });
 }
 
-// Phase 2: Sync Source writes -> draw all multi-branch T-junction wires via SCH_PrimitiveWire.create (0 DRC, real junction dots!)
-await eda.sch_Document.waitForAllDocsConsistent({ timeoutMs: 15000 });
-if (pendingJunctionWires.length > 0) {
-  for (const flatLine of pendingJunctionWires) {
-    await eda.sch_PrimitiveWire.create(flatLine);
-  }
-  await eda.sch_Document.save();
-}
+// STAGE 1 (100% Source API): Place all remaining NetLabels, sync once, and run Source-API attribute clearance.
+// All Source API writes MUST finish BEFORE any Canvas API writes (`SCH_PrimitiveWire.create`, `alignMode`, frames)
+// so JLCEDA Pro's Source-to-Canvas sync NEVER wipes Canvas-created T-junction wires or outward alignMode!
 for (const lbl of pendingPostJunctionLabels) {
   await addLabel(lbl.net, lbl.x, lbl.y, lbl.alignMode);
 }
 await eda.sch_Document.waitForAllDocsConsistent({ timeoutMs: 15000 });
 
-// Phase 3: Align all outward NetLabels (RIGHT_MIDDLE on left stubs, LEFT_MIDDLE on right stubs, +4u anchor gap)
-// Uses exact parentPrimitiveId match first (with coordinate fallback + up to 3 sync retries) so in-place redraws never miss labels!
+// @include "snippets/attribute_clearance.js"
+
+// @include "snippets/module_framing.js"
+
+const attrPass = await repositionCollidingComponentAttributes(explicitModuleGroups, pendingJunctionWires);
+if (attrPass.count > 0) {
+  await eda.sch_Document.waitForAllDocsConsistent({ timeoutMs: 15000 });
+}
+
+// STAGE 2 (100% Canvas API — zero Source API calls below this line!):
+// 2a. Draw all multi-branch T-junction wires via SCH_PrimitiveWire.create (0 DRC, real red junction dots!)
+if (pendingJunctionWires.length > 0) {
+  for (const flatLine of pendingJunctionWires) {
+    await eda.sch_PrimitiveWire.create(flatLine);
+  }
+}
+
+// 2b. Align all outward NetLabels (RIGHT_MIDDLE on left stubs, LEFT_MIDDLE on right stubs, +gap)
 let labelsAligned = 0;
 if (desiredNetLabelAligns.length > 0) {
   const gap = DRAFTING.outwardNetLabelAlignment ? Number(DRAFTING.netLabelAnchorGap ?? 4) : 0;
   const usedIds = new Set();
   const pendingTargets = desiredNetLabelAligns.map((t, idx) => ({ ...t, _idx: idx, _done: false }));
-  for (let attempt = 0; attempt < 3; attempt += 1) {
-    const allNl = (await eda.sch_PrimitiveAttribute.getAll()) || [];
-    const curParts = (await eda.sch_PrimitiveComponent.getAll('part')) || [];
-    const curFlags = (await eda.sch_PrimitiveComponent.getAll('netflag')) || [];
-    const curPartIds = new Set(curParts.map(p => p.getState_PrimitiveId()));
-    const curFlagIds = new Set(curFlags.map(f => f.getState_PrimitiveId()));
-    const standaloneNlAttrs = allNl.filter(a => {
-      const pid = typeof a.getState_ParentPrimitiveId === 'function' ? a.getState_ParentPrimitiveId() : null;
-      return (!pid || (!curPartIds.has(pid) && !curFlagIds.has(pid))) && String(a.getState_Key() || '').toLowerCase() === 'name';
-    });
+  const allNl = (await eda.sch_PrimitiveAttribute.getAll()) || [];
+  const curParts = (await eda.sch_PrimitiveComponent.getAll('part')) || [];
+  const curFlags = (await eda.sch_PrimitiveComponent.getAll('netflag')) || [];
+  const curPartIds = new Set(curParts.map(p => p.getState_PrimitiveId()));
+  const curFlagIds = new Set(curFlags.map(f => f.getState_PrimitiveId()));
+  const standaloneNlAttrs = allNl.filter(a => {
+    const pid = typeof a.getState_ParentPrimitiveId === 'function' ? a.getState_ParentPrimitiveId() : null;
+    return (!pid || (!curPartIds.has(pid) && !curFlagIds.has(pid))) && String(a.getState_Key() || '').toLowerCase() === 'name';
+  });
 
-    for (const target of pendingTargets) {
-      if (target._done) continue;
-      let m = null;
-      if (target.parentId) {
-        m = standaloneNlAttrs.find(a =>
-          !usedIds.has(a.getState_PrimitiveId()) &&
-          typeof a.getState_ParentPrimitiveId === 'function' &&
-          String(a.getState_ParentPrimitiveId() || '') === target.parentId
-        );
-      }
-      if (!m) {
-        m = standaloneNlAttrs.find(a =>
-          !usedIds.has(a.getState_PrimitiveId()) &&
-          String(a.getState_Value() || '') === target.net &&
-          Math.hypot(Number(a.getState_X()) - target.x, Number(a.getState_Y()) - target.y) <= 15
-        );
-      }
-      if (m) {
-        usedIds.add(m.getState_PrimitiveId());
-        target._done = true;
-        const dx = (target.alignMode === 7 || target.alignMode === 8 || target.alignMode === 9) ? -gap : gap;
-        await eda.sch_PrimitiveAttribute.modify(m.getState_PrimitiveId(), {
-          x: target.x + dx,
-          y: target.y,
-          alignMode: target.alignMode,
-        });
-        labelsAligned += 1;
-      }
+  for (const target of pendingTargets) {
+    let m = null;
+    if (target.parentId) {
+      m = standaloneNlAttrs.find(a =>
+        !usedIds.has(a.getState_PrimitiveId()) &&
+        typeof a.getState_ParentPrimitiveId === 'function' &&
+        String(a.getState_ParentPrimitiveId() || '') === target.parentId
+      );
     }
-    if (pendingTargets.every(t => t._done)) break;
-    await eda.sch_Document.save();
-    await eda.sch_Document.waitForAllDocsConsistent({ timeoutMs: 20000 });
+    if (!m) {
+      m = standaloneNlAttrs.find(a =>
+        !usedIds.has(a.getState_PrimitiveId()) &&
+        String(a.getState_Value() || '') === target.net &&
+        Math.hypot(Number(a.getState_X()) - target.x, Number(a.getState_Y()) - target.y) <= 15
+      );
+    }
+    if (m) {
+      usedIds.add(m.getState_PrimitiveId());
+      target._done = true;
+      const dx = (target.alignMode === 7 || target.alignMode === 8 || target.alignMode === 9) ? -gap : gap;
+      await eda.sch_PrimitiveAttribute.modify(m.getState_PrimitiveId(), {
+        x: target.x + dx,
+        y: target.y,
+        alignMode: target.alignMode,
+      });
+      labelsAligned += 1;
+    }
   }
-  await eda.sch_Document.waitForAllDocsConsistent({ timeoutMs: 15000 });
 }
 
-// @include "snippets/attribute_clearance.js"
-
-// @include "snippets/module_framing.js"
-
-const attrPass = await repositionCollidingComponentAttributes();
-if (attrPass.count > 0) {
-  await eda.sch_Document.waitForAllDocsConsistent({ timeoutMs: 15000 });
-}
+// 2c. Draw modular dashed frames & bold titles
 const framePass = await drawModularCircuitFrames(explicitModuleGroups);
 
 await eda.sch_Document.save();
