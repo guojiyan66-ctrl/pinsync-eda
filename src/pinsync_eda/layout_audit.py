@@ -21,6 +21,10 @@ schematic still contains visual or geometric defects:
     overlaps a schematic wire or another component's body.
 10. `COMPONENT_OUTSIDE_FRAME`: When module frames are drawn, a component body extends
     outside every enclosing dashed module frame.
+11. `NETFLAG_BODY_COLLISION`: A power/ground netflag symbol collides with a component body.
+12. `ATTR_OUTSIDE_FRAME`: A visible component attribute extends outside its enclosing frame.
+13. `WIRE_PIN_OVERLAP`: A schematic wire overlaps or slices through the interior shaft of a
+    component pin instead of terminating cleanly at the pin endpoint.
 """
 
 from __future__ import annotations
@@ -68,6 +72,7 @@ class LayoutAuditReport:
     netflag_collision_count: int = 0
     frame_escape_count: int = 0
     attr_frame_escape_count: int = 0
+    wire_pin_overlap_count: int = 0
     violations: list[LayoutViolation] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
@@ -82,7 +87,8 @@ class LayoutAuditReport:
                 f"- **Frames Checked**: {self.frame_count} | **DRC**: {self.drc_count if self.drc_count is not None else 'N/A'} | "
                 f"**Label/Body Collisions**: {self.text_collision_count} | **Label/Label Overlaps**: {self.netlabel_overlap_count} | "
                 f"**Attr Collisions**: {self.attr_collision_count} | **NetFlag Collisions**: {self.netflag_collision_count} | "
-                f"**Frame Escapes**: {self.frame_escape_count} | **Attr Frame Escapes**: {self.attr_frame_escape_count}"
+                f"**Frame Escapes**: {self.frame_escape_count} | **Attr Frame Escapes**: {self.attr_frame_escape_count} | "
+                f"**Wire/Pin Overlaps**: {self.wire_pin_overlap_count}"
             ),
         ]
         if self.labels_desired > 0:
@@ -131,6 +137,7 @@ def audit_schematic_geometry(
     netflag_collisions: list[dict[str, Any]] | None = None,
     frame_escapes: list[dict[str, Any]] | None = None,
     attr_frame_escapes: list[dict[str, Any]] | None = None,
+    wire_pin_overlaps: list[dict[str, Any]] | None = None,
     project_name: str = "",
     page_name: str = "",
     drafting_params: dict[str, Any] | None = None,
@@ -316,6 +323,20 @@ def audit_schematic_geometry(
             )
         )
 
+    wp_overlaps = list(wire_pin_overlaps or [])
+    for wpo in wp_overlaps:
+        violations.append(
+            LayoutViolation(
+                code="WIRE_PIN_OVERLAP",
+                severity="ERROR",
+                message=str(
+                    wpo.get("message")
+                    or f"Wire overlaps '{wpo.get('designator', '?')}' pin {wpo.get('pinNumber', '?')} shaft."
+                ),
+                details=wpo,
+            )
+        )
+
     # 5. Electrical DRC count
     if drc_count is not None and drc_count > 0:
         violations.append(
@@ -345,6 +366,7 @@ def audit_schematic_geometry(
         netflag_collision_count=len(nf_cols),
         frame_escape_count=len(escapes),
         attr_frame_escape_count=len(attr_escapes),
+        wire_pin_overlap_count=len(wp_overlaps),
         violations=violations,
     )
 
@@ -419,7 +441,7 @@ def audit_live_schematic(
     page_name: str | None = None,
     timeout_s: int = 60,
 ) -> LayoutAuditReport:
-    """Run read-only 10-rule geometry & visual quality audit on a live JLCEDA Pro schematic."""
+    """Run read-only 13-rule geometry & visual quality audit on a live JLCEDA Pro schematic."""
     binary = detect_eda_binary()
     if not binary:
         raise RuntimeError("lceda-pro / easyeda-pro not found on PATH.")
@@ -462,6 +484,7 @@ def audit_live_schematic(
         netflag_collisions=val.get("netflagCollisions") or [],
         frame_escapes=val.get("frameEscapes") or [],
         attr_frame_escapes=val.get("attrFrameEscapes") or [],
+        wire_pin_overlaps=val.get("wirePinOverlaps") or [],
         project_name=str(val.get("projectName", "")),
         page_name=str(val.get("pageName", "")),
     )

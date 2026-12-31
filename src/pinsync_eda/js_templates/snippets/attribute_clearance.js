@@ -247,8 +247,11 @@ async function repositionCollidingComponentAttributes(moduleGroups = null, extra
     return String(kv[m[1]] || rawVal);
   }
 
+  // JLCEDA Pro 8pt component attributes render ~4.0u/char (measured on live PNG); use 4.3u/char (~8% safety margin)
+  const compCharW = Math.min(charW, 4.3);
+
   function attrRect(x, y, text) {
-    const w = Math.max(14, String(text || '').length * charW);
+    const w = Math.max(14, String(text || '').length * compCharW);
     return { minX: x - 1, minY: y, maxX: x + w, maxY: y + textH };
   }
 
@@ -297,7 +300,7 @@ async function repositionCollidingComponentAttributes(moduleGroups = null, extra
 
     // Build clean 5-grid candidate positions near the parent component
     const bbox = part.bbox;
-    const w = Math.max(14, text.length * charW);
+    const w = Math.max(14, text.length * compCharW);
     const candidates = [];
     const seen = new Set();
     const pushCand = (cx, cy) => {
@@ -311,11 +314,20 @@ async function repositionCollidingComponentAttributes(moduleGroups = null, extra
 
     // 0. If constrained by moduleBox, include cleanly centered & left-fitted slots inside moduleBox
     if (moduleBox) {
-      const boxMinX = Number(moduleBox.minX) + 8;
-      const boxMaxX = Number(moduleBox.maxX) - 8;
+      const boxMinX = Number(moduleBox.minX) + 6;
+      const boxMaxX = Number(moduleBox.maxX) - 6;
       const centerFitX = Math.max(boxMinX, Math.min(boxMaxX - w, (boxMinX + boxMaxX - w) / 2));
       const rightFitX = Math.max(boxMinX, boxMaxX - w);
-      for (const fy of [attr.y, bbox.minY - 15, bbox.minY - 25, bbox.minY - 35, bbox.maxY + 10, Number(moduleBox.minY) + 8]) {
+      for (const fy of [
+        attr.y,
+        bbox.minY - 15,
+        bbox.minY - 25,
+        bbox.minY - 35,
+        bbox.maxY + 10,
+        Number(moduleBox.minY) + 6,
+        Number(moduleBox.minY) + 18,
+        Number(moduleBox.maxY) - 18,
+      ]) {
         pushCand(centerFitX, fy);
         pushCand(boxMinX, fy);
         pushCand(rightFitX, fy);

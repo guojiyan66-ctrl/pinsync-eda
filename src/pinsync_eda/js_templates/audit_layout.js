@@ -68,19 +68,51 @@ const flags = (await eda.sch_PrimitiveComponent.getAll('netflag')) || [];
 const partIds = new Set(parts.map(p => p.getState_PrimitiveId()));
 const flagIds = new Set(flags.map(f => f.getState_PrimitiveId()));
 const bodyBoxes = [];
+const pinShafts = [];
 for (const p of parts) {
   const pid = p.getState_PrimitiveId();
   const des = String(p.getState_Designator() || '');
   const gRes = await eda.sch_SourcePin.getGeometry({ ...identity, primitiveId: pid });
-  if (gRes && gRes.ok && Array.isArray(gRes.value) && gRes.value.length > 0 && gRes.value[0].bodyBBox) {
-    const bb = gRes.value[0].bodyBBox;
-    bodyBoxes.push({
-      designator: des,
-      minX: Number(bb.minX),
-      minY: Number(bb.minY),
-      maxX: Number(bb.maxX),
-      maxY: Number(bb.maxY),
-    });
+  if (gRes && gRes.ok && Array.isArray(gRes.value) && gRes.value.length > 0) {
+    if (gRes.value[0].bodyBBox) {
+      const bb = gRes.value[0].bodyBBox;
+      bodyBoxes.push({
+        designator: des,
+        minX: Number(bb.minX),
+        minY: Number(bb.minY),
+        maxX: Number(bb.maxX),
+        maxY: Number(bb.maxY),
+      });
+    }
+    for (const pin of gRes.value) {
+      const px = Number(pin.x);
+      const py = Number(pin.y);
+      const len = Number(pin.length || 0);
+      const side = String(pin.side || '').toLowerCase();
+      if (!Number.isFinite(px) || !Number.isFinite(py) || !Number.isFinite(len) || len <= 2) continue;
+      let bx = px;
+      let by = py;
+      if (side === 'left') bx = px + len;
+      else if (side === 'right') bx = px - len;
+      else if (side === 'top') by = py - len;
+      else if (side === 'bottom') by = py + len;
+      else continue;
+      pinShafts.push({
+        designator: des,
+        pinNumber: String(pin.pinNumber || ''),
+        pinName: String(pin.pinName || ''),
+        side,
+        tipX: px,
+        tipY: py,
+        bodyX: bx,
+        bodyY: by,
+        vertical: side === 'top' || side === 'bottom',
+        minX: Math.min(px, bx),
+        maxX: Math.max(px, bx),
+        minY: Math.min(py, by),
+        maxY: Math.max(py, by),
+      });
+    }
   }
 }
 
@@ -99,7 +131,21 @@ for (const w of allWires) {
   for (let i = 0; i + 3 < flat.length; i += 2) {
     const x1 = Number(flat[i]), y1 = Number(flat[i + 1]), x2 = Number(flat[i + 2]), y2 = Number(flat[i + 3]);
     if ([x1, y1, x2, y2].every(Number.isFinite)) {
-      wireSegs.push({ minX: Math.min(x1, x2), maxX: Math.max(x1, x2), minY: Math.min(y1, y2), maxY: Math.max(y1, y2) });
+      const dx = Math.abs(x2 - x1);
+      const dy = Math.abs(y2 - y1);
+      if (dx < 0.25 && dy < 0.25) continue;
+      wireSegs.push({
+        x1,
+        y1,
+        x2,
+        y2,
+        minX: Math.min(x1, x2),
+        maxX: Math.max(x1, x2),
+        minY: Math.min(y1, y2),
+        maxY: Math.max(y1, y2),
+        vertical: dx <= 0.5 && dy > 0.5,
+        horizontal: dy <= 0.5 && dx > 0.5,
+      });
     }
   }
 }
@@ -138,7 +184,8 @@ const standaloneLabelBoxes = [];
 const visiblePartAttrBoxes = [];
 
 function attrBox(ax, ay, text, am, isCompAttr = false) {
-  const effectiveCharW = isCompAttr ? Math.min(charW, 5.6) : charW;
+  // JLCEDA Pro 8pt component attributes render ~4.0u/char (measured on live PNG); use 4.3u/char (~8% safety margin)
+  const effectiveCharW = isCompAttr ? Math.min(charW, 4.3) : charW;
   const lw = Math.max(12, text.length * effectiveCharW);
   if (am === 7 || am === 8 || am === 9) {
     return { minX: ax - lw, minY: ay - 4, maxX: ax, maxY: ay + 4 };
@@ -304,6 +351,77 @@ if (frames.length > 0) {
   }
 }
 
+// 5. Wire overlapping or slicing through component pin shaft (Rule 13: WIRE_PIN_OVERLAP)
+const wirePinOverlaps = [];
+const seenPinOverlap = new Set();
+for (const ps of pinShafts) {
+  const pinKey = `${ps.designator}.${ps.pinNumber}`;
+  let hit = null;
+  for (const ws of wireSegs) {
+    if (ps.vertical) {
+      if (ws.vertical && Math.abs(ws.minX - ps.tipX) <= 0.8) {
+        const ov = Math.min(ws.maxY, ps.maxY) - Math.max(ws.minY, ps.minY);
+        if (ov > 1.5) {
+          hit = {
+            kind: 'collinear_wire_on_pin',
+            designator: ps.designator,
+            pinNumber: ps.pinNumber,
+            pinName: ps.pinName,
+            side: ps.side,
+            overlapUnits: Number(ov.toFixed(1)),
+            message: `Wire overlaps '${ps.designator}' pin ${ps.pinNumber} (${ps.pinName || ps.side}) shaft by ${ov.toFixed(1)}u instead of terminating cleanly at endpoint (${ps.tipX},${ps.tipY}).`,
+          };
+          break;
+        }
+      } else if (ws.horizontal && !hit) {
+        const wy = ws.minY;
+        if (wy > ps.minY + 1.5 && wy < ps.maxY - 1.5 && ws.minX <= ps.tipX + 0.5 && ws.maxX >= ps.tipX - 0.5) {
+          hit = {
+            kind: 'perp_wire_across_pin',
+            designator: ps.designator,
+            pinNumber: ps.pinNumber,
+            pinName: ps.pinName,
+            side: ps.side,
+            message: `Horizontal wire at Y=${wy} cuts across interior of '${ps.designator}' pin ${ps.pinNumber} (${ps.pinName || ps.side}) shaft instead of connecting at endpoint (${ps.tipX},${ps.tipY}).`,
+          };
+        }
+      }
+    } else {
+      if (ws.horizontal && Math.abs(ws.minY - ps.tipY) <= 0.8) {
+        const ov = Math.min(ws.maxX, ps.maxX) - Math.max(ws.minX, ps.minX);
+        if (ov > 1.5) {
+          hit = {
+            kind: 'collinear_wire_on_pin',
+            designator: ps.designator,
+            pinNumber: ps.pinNumber,
+            pinName: ps.pinName,
+            side: ps.side,
+            overlapUnits: Number(ov.toFixed(1)),
+            message: `Wire overlaps '${ps.designator}' pin ${ps.pinNumber} (${ps.pinName || ps.side}) shaft by ${ov.toFixed(1)}u instead of terminating cleanly at endpoint (${ps.tipX},${ps.tipY}).`,
+          };
+          break;
+        }
+      } else if (ws.vertical && !hit) {
+        const wx = ws.minX;
+        if (wx > ps.minX + 1.5 && wx < ps.maxX - 1.5 && ws.minY <= ps.tipY + 0.5 && ws.maxY >= ps.tipY - 0.5) {
+          hit = {
+            kind: 'perp_wire_across_pin',
+            designator: ps.designator,
+            pinNumber: ps.pinNumber,
+            pinName: ps.pinName,
+            side: ps.side,
+            message: `Vertical wire at X=${wx} cuts across interior of '${ps.designator}' pin ${ps.pinNumber} (${ps.pinName || ps.side}) shaft instead of connecting at endpoint (${ps.tipX},${ps.tipY}).`,
+          };
+        }
+      }
+    }
+  }
+  if (hit && !seenPinOverlap.has(pinKey)) {
+    seenPinOverlap.add(pinKey);
+    wirePinOverlaps.push(hit);
+  }
+}
+
 const drc = await eda.sch_Drc.check(true, false, true);
 return {
   ok: true,
@@ -316,5 +434,6 @@ return {
   netflagCollisions,
   frameEscapes,
   attrFrameEscapes,
+  wirePinOverlaps,
   drcCount: Array.isArray(drc) ? drc.length : -1,
 };

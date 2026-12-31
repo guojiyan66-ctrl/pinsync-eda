@@ -480,11 +480,14 @@ def _plan_blocks(
             r_idx += 1
             led_idx += 1
         elif _ACTUATOR_HINT_RE.search(net):
+            has_5v_rail = any(b.kind == "power_tree" for b in blocks)
+            is_5v_inductive = bool(re.search(r"(RELAY|MOTOR|SOLENOID|FAN|PUMP)", net, re.IGNORECASE))
+            load_vcc = "VBUS_5V" if (has_5v_rail and is_5v_inductive) else "3V3"
             blocks.append(
                 SynthBlock(
                     kind="actuator_driver",
                     label=f"NPN S8050 Low-Side Driver + Flyback Diode ({net})",
-                    signals={"CTRL": net},
+                    signals={"CTRL": net, "VCC": load_vcc},
                     designators=[f"R{r_idx}", f"Q{q_idx}", f"H{h_idx}", f"D{d_idx}"],
                 )
             )
@@ -538,7 +541,7 @@ def _build_target_ir(
         if net_name not in nets:
             nets[net_name] = NetIR(
                 name=net_name,
-                is_power=(net_name in ("3V3", "VBAT", "5V")),
+                is_power=(net_name in ("3V3", "VBAT", "5V", "VBUS_5V")),
                 is_ground=(net_name == "GND"),
             )
         ref = PinRef(designator=des, pin_number=pin_num, pin_name=pin_name, gpio=gpio)
@@ -764,6 +767,7 @@ def _build_target_ir(
         elif blk.kind == "actuator_driver":
             r_des, q_des, h_des, d_des = blk.designators
             ctrl = blk.signals["CTRL"]
+            load_vcc = blk.signals.get("VCC", "3V3")
             base_net = f"{q_des}_BASE"
             col_net = f"{q_des}_COLL"
             components.append(
@@ -803,7 +807,7 @@ def _build_target_ir(
                     footprint="HDR-TH_2P",
                     role="connector",
                     properties={"Supplier Part": LCSC_PARTS["HDR_2P"]},
-                    pins=[add_ep("3V3", h_des, "1", "1"), add_ep(col_net, h_des, "2", "2")],
+                    pins=[add_ep(load_vcc, h_des, "1", "1"), add_ep(col_net, h_des, "2", "2")],
                 )
             )
             components.append(
@@ -815,7 +819,7 @@ def _build_target_ir(
                     footprint="SMA",
                     role="diode",
                     properties={"Supplier Part": LCSC_PARTS["DIODE_SS14"]},
-                    pins=[add_ep("3V3", d_des, "1", "K"), add_ep(col_net, d_des, "2", "A")],
+                    pins=[add_ep(load_vcc, d_des, "1", "K"), add_ep(col_net, d_des, "2", "A")],
                 )
             )
         elif blk.kind == "adc_divider":
@@ -1756,7 +1760,10 @@ def synthesize_schematic_from_firmware(
                     text_collisions=[v.details for v in live_probe.violations if v.code == "TEXT_COLLISION_DETECTED"],
                     netlabel_overlaps=[v.details for v in live_probe.violations if v.code == "NETLABEL_TEXT_OVERLAP"],
                     attr_collisions=[v.details for v in live_probe.violations if v.code == "COMPONENT_ATTR_COLLISION"],
+                    netflag_collisions=[v.details for v in live_probe.violations if v.code == "NETFLAG_BODY_COLLISION"],
                     frame_escapes=[v.details for v in live_probe.violations if v.code == "COMPONENT_OUTSIDE_FRAME"],
+                    attr_frame_escapes=[v.details for v in live_probe.violations if v.code == "ATTR_OUTSIDE_FRAME"],
+                    wire_pin_overlaps=[v.details for v in live_probe.violations if v.code == "WIRE_PIN_OVERLAP"],
                     project_name=report.live_project_name or resolved_name,
                     page_name=str(val.get("pageName", "")),
                     drafting_params=drafting_overrides,

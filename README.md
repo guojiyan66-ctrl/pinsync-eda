@@ -5,7 +5,7 @@
 > 参赛话题：`#嘉立创EDA AI生态热身赛`  
 > 参赛赛道：AI Agent 赛道（对应官方选题 #11：嵌入式开发 AI 助手）  
 > 目标版本：嘉立创 EDA 专业版（JLCEDA Pro）v4.1.118+（已全链路实测 v4.1.148）  
-> 回归测试：**68/68 单元测试通过**（含全量 10 个 JLCEDA JS 模板 `node --check` 语法门禁 + 10 项 PCB DFM 审计测试） · **零第三方必需依赖** · **原生 stdio MCP Server（12 个工具）** · **5 大厂商模型 5/5 实测通过**
+> 回归测试：**69/69 单元测试通过**（含全量 10 个 JLCEDA JS 模板 `node --check` 语法门禁 + 13 项原理图几何门禁 + 10 项 PCB DFM 审计测试） · **零第三方必需依赖** · **原生 stdio MCP Server（12 个工具）** · **5 大厂商模型 5/5 实测通过**
 
 ---
 
@@ -22,7 +22,7 @@
 - **双通道实质接入嘉立创 EDA（支持多页 `--page`）**：离线通道直读 `.eprj3` / Protel2 `.net` 及原生 `.esch2` **二维几何 Union-Find 连通性求解**（支持端点相连、T 型交点与全局网络合并）；在线通道通过 `lceda-pro` CLI（Source API）实时提取网表、执行 ECO 写回并运行 `sch_Drc.check` 复验；
 - **零幻觉确定性体检 + 语义电压域 ERC（5 大主流 MCU）**：覆盖 **ESP32 / ESP32-S3 / ESP32-C3 / STM32F103C8T6 / RP2040** 规则库；借鉴 `embassy-rs/stm32-data` 内置 **STM32 硬件外设复用矩阵（AF / AFIO Remap 合法性与混用校验）** 与 **5V 耐压（FT）引脚表**，并借鉴 `atopile` / `easyeda-mcp-pro` 实现 **跨电压域语义 ERC**（自动拦截 5V 上拉/过压信号直连 3.3V 非 FT 引脚、ESP32-S3 USB-JTAG 与 Octal PSRAM 冲突及 `--strict-power` 去耦检查）；
 - **可编译 BSP 与真机自愈闭环**：自动生成 `board_pins.h` 与上电自检固件，并调用真实 `arduino-cli` 编译器验证；
-- **双向规范出图 + 12 项几何质检门禁 & PMARS 自动 Refine 自愈闭环（`audit-layout`）**：支持从固件一键生成 0-DRC 规范原理图（`synth-sch`）、存量图美化（`tidy`）、杂乱图全画布模块化重排（`tidy --relayout`）；借鉴 `tscircuit/pmars-layout` 引入 **12 项全量几何门禁（含电源符号撞器件、长型号名捅穿模块框与 32u 中文标题净高）+ 自动 Refine 自愈重试闭环**，输出前强制收敛至 **0 DRC + 0 Lint + 0 网表差异 + 0 几何违规**。
+- **双向规范出图 + 13 项几何质检门禁 & PMARS 自动 Refine 自愈闭环（`audit-layout`）**：支持从固件一键生成 0-DRC 规范原理图（`synth-sch`）、存量图美化（`tidy`）、杂乱图全画布模块化重排（`tidy --relayout`）；借鉴 `tscircuit/pmars-layout` 引入 **13 项全量几何门禁（含导线覆盖元器件引脚杆身 `WIRE_PIN_OVERLAP`、电源符号撞器件、长型号名捅穿模块框与 32u 中文标题净高）+ 自动 Refine 自愈重试闭环**，输出前强制收敛至 **0 DRC + 0 Lint + 0 网表差异 + 0 几何违规**。
 
 ---
 
@@ -88,7 +88,7 @@ pinsync synth-sch --firmware examples/case7_stm32_smart_controller/stm32_control
 |---|---|
 | ![ESP32气象站](./docs/images/live_synth_weather_station.png) | ![STM32智能控制器](./docs/images/live_synth_stm32_controller.png) |
 
-**可打板级 `--board-ready` 真机实测（`STM32F103 + Type-C 5V→3.3V AMS1117 电源树 + 8MHz 外部晶振 + 双 I²C + SWD + 继电器 S8050/SS14`，26 器件 / 9 模块 · `audit-layout` 12/12 PASS · 2 轮 PMARS Refine 自动收敛 · `0 DRC` · `0 Lint --strict-power` · `0 Diff`）**：
+**可打板级 `--board-ready` 真机实测（`STM32F103 + Type-C 5V→3.3V AMS1117 电源树 + 8MHz 外部晶振 + 双 I²C + SWD + VBUS_5V 继电器 S8050/SS14`，26 器件 / 9 模块 · `audit-layout` 13/13 PASS · 0 轮额外重试首轮直接收敛 · `0 DRC` · `0 Lint --strict-power` · `0 Diff`）**：
 
 ```bash
 # 一键生成可打板完整最小系统并联动 PCB 导入 + 10 项 DFM 审计
@@ -112,9 +112,9 @@ pinsync pcb-audit --live --schematic tmp/stm32_br/synth_ir.json --format markdow
 
 ---
 
-### 4. 杂乱原理图全画布模块化重排（`pinsync tidy --relayout`）+ 10 项几何质检门禁与 PMARS 自动 Refine 自愈（`pinsync audit-layout`）
+### 4. 杂乱原理图全画布模块化重排（`pinsync tidy --relayout`）+ 13 项几何质检门禁与 PMARS 自动 Refine 自愈（`pinsync audit-layout`）
 
-针对器件散乱堆砌的存量原理图，支持通过 `pinsync tidy --relayout` 直接基于纯网表拓扑自动聚类模块、采用纯 Source API 重排至两行 A4 对齐网格（保留全部 LCSC 封装与 BOM 属性），并自动执行 **10 项全量几何质检门禁**；若首轮检出可修复几何违规，自动触发 **PMARS Refine 自愈闭环**（动态收紧/扩张框边距与标签间隙并原地重绘复验）：
+针对器件散乱堆砌的存量原理图，支持通过 `pinsync tidy --relayout` 直接基于纯网表拓扑自动聚类模块、采用纯 Source API 重排至两行 A4 对齐网格（保留全部 LCSC 封装与 BOM 属性），并自动执行 **13 项全量几何质检门禁**；若首轮检出可修复几何违规，自动触发 **PMARS Refine 自愈闭环**（动态收紧/扩张框边距与标签间隙并原地重绘复验）：
 - 同排模块框间距 `>= 15u`（`FRAME_OVERLAP_OR_TIGHT_GUTTER`）
 - 上下排模块垂直留白不压标题（`FRAME_VERTICAL_OVERLAP`）
 - 所有框严格位于 A4 安全内边界 `X: 20..1142`（`FRAME_A4_BORDER_VIOLATION`）
@@ -167,7 +167,7 @@ PinSync-EDA 内置零第三方依赖的 stdio JSON-RPC 2.0 MCP Server（同时�
 | `pinsync_synth_sch` | 5-MCU 可打板级码生图（支持 `--board-ready` 自动生成 Type-C 电源树 + 晶振 + QSPI Flash） |
 | `pinsync_search_part` | 检索声明式立创/JLCPCB 器件库（`rules/lcsc_parts.yaml`，支持按基础库/分类过滤） |
 | `pinsync_tidy` | 存量原理图原地美化或 `--relayout` 全画布重排（含电气等价证明 + PMARS Refine 自愈） |
-| `pinsync_audit_layout` | 只读 12 项几何与视觉质检门禁（框间距、标题实高、A4 边界、标题栏、标签/属性/电源符号碰撞、器件与文字出框、DRC） |
+| `pinsync_audit_layout` | 只读 13 项几何与视觉质检门禁（框间距、标题实高、A4 边界、标题栏、标签/属性/电源符号碰撞、器件与文字出框、导线覆盖引脚杆身 `WIRE_PIN_OVERLAP`、DRC） |
 | `pinsync_pcb_audit` | 只读 10 项 PCB DFM、布局与 DRC 审计（原生 DRC 树、飞线、去耦电容/晶振距离、丝印压焊盘、JLCPCB 线宽/过孔/板边安全距、封装重叠及原理图 BOM 核对与分房建议） |
 
 ---
@@ -278,14 +278,14 @@ python benchmarks/run_matrix.py --deterministic --verify-compile
 
 ```text
 pinsync-eda/
-├── src/pinsync_eda/       # 核心引擎：双通道提取(.esch2 几何求解)、5-MCU/AF/电压域体检、预处理器级固件 Diff、改版语义 Diff(sch-diff)、BSP、AI ECO、可打板码生图、重排、10 项原理图几何门禁+Refine、10 项 PCB DFM/布局审计(pcb-audit)、12 工具 MCP Server 与 importlib.resources JS 模板引擎（js_loader.py）
+├── src/pinsync_eda/       # 核心引擎：双通道提取(.esch2 几何求解)、5-MCU/AF/电压域体检、预处理器级固件 Diff、改版语义 Diff(sch-diff)、BSP、AI ECO、可打板码生图、重排、13 项原理图几何门禁+Refine、10 项 PCB DFM/布局审计(pcb-audit)、12 工具 MCP Server 与 importlib.resources JS 模板引擎（js_loader.py）
 │   └── js_templates/      # 10 个独立 JLCEDA Pro Source API JS 模板（含 @include 复用片段与 PCB 探针，零 Python f-string 转义，wheel 打包安全）
 ├── rules/                 # 声明式 5-MCU 规则库、立创/JLCPCB 基础件库（lcsc_parts.yaml）、防遮挡绘图规范（drafting_standards.yaml）与 PCB DFM 规范（pcb_dfm_standards.yaml）
 ├── skills/pinsync-eda/    # 通用 Agent Skill（SKILL.md，适配 Antigravity / Claude Code / Codex / Trae）
 ├── examples/              # 8 个可运行案例（含 555 呼吸灯、正常/错配/陷阱/跨芯片/残缺工程、ESP32 气象站与 STM32 控制器）
 ├── benchmarks/            # 多模型统一评测脚本与 5 大厂商实测日志/报告（benchmarks/RESULTS.md）
 ├── docs/images/           # JLCEDA Pro v4.1.148 真机实测导出高清成果图
-├── tests/                 # 68 项单元测试与回归测试（含全量 10 模板 node --check 语法校验、AF/电压域 ERC、预处理器解析、sch-diff、可打板最小系统、10 项原理图几何门禁/Refine 与 10 项 PCB DFM 审计）
+├── tests/                 # 69 项单元测试与回归测试（含全量 10 模板 node --check 语法校验、AF/电压域 ERC、预处理器解析、sch-diff、可打板最小系统、13 项原理图几何门禁/Refine 与 10 项 PCB DFM 审计）
 ├── ACCEPTANCE.md          # 立项目标验收表与验证命令
 └── README.md
 ```

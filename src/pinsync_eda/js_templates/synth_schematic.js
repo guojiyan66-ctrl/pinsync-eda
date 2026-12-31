@@ -602,15 +602,16 @@ for (const slot of SPEC.slots) {
     await stubPin(j.byNum['3'], 'SWDIO');
     await stubPin(j.byNum['4'], 'SWCLK');
   } else if (slot.kind === 'actuator_driver') {
-    // Textbook Compact NPN S8050 Low-Side Driver + Parallel SS14 Flyback Diode (CTRL -> R_base -> Q_npn -> H_load || D_flyback -> 3V3 / GND, 0 crossings!)
+    // Textbook Compact NPN S8050 Low-Side Driver + Parallel SS14 Flyback Diode (CTRL -> R_base -> Q_npn -> H_load || D_flyback -> VCC / GND, 0 crossings & 0 pin-shaft overlap!)
     const blk = SPEC.blocks[slot.block_indices[0]];
     const [rDes, qDes, hDes, dDes] = blk.designators;
+    const loadVccNet = blk.signals.VCC || '3V3';
     const baseX = snap10(slot.min_x + 20);
     const qX = snap5(baseX + 40);
     const qY = snap10(cy - 35);
     const rPart = await addPart(SPEC.lcsc.RES_1K_0805, rDes, baseX, qY + 20, 90);
     const qPart = await addPart(SPEC.lcsc.NPN_S8050, qDes, qX, qY, 0);
-    const hPart = await addPart(SPEC.lcsc.HDR_2P, hDes, qX + 15, qY + 50, 0);
+    const hPart = await addPart(SPEC.lcsc.HDR_2P, hDes, qX + 15, qY + 55, 0);
 
     const rTop = rPart.pins.reduce((a, b) => (a.y >= b.y ? a : b));
     const rBot = rPart.pins.reduce((a, b) => (a.y < b.y ? a : b));
@@ -620,7 +621,7 @@ for (const slot of SPEC.slots) {
     const h1 = hPart.byNum['1'];
     const h2 = hPart.byNum['2'];
 
-    // Place SS14 flyback diode vertically parallel to H_load (Cathode K at top -> 3V3, Anode A at bottom -> Q1 Collector)
+    // Place SS14 flyback diode vertically parallel to H_load (Cathode K at top -> loadVccNet, Anode A at bottom -> Q1 Collector)
     const dX = snap5(h1.x + 30);
     const dY = snap5((h1.y + h2.y) / 2);
     let dPart = await addPart(SPEC.lcsc.DIODE_SS14, dDes, dX, dY, 90);
@@ -646,14 +647,20 @@ for (const slot of SPEC.slots) {
     // Q1 Emitter -> GND symbol (clear above slot.min_y)
     await addWire([[qE.x, qE.y], [qE.x, qE.y - 20]]);
     await addFlag('Ground', 'GND', qE.x, qE.y - 20, 0);
-    // Q1 Collector -> H_load Pin 2 -> D_flyback Anode (real T-junction, 0 DRC)
-    queueJunctionWire([[qC.x, qC.y], [h2.x, qC.y], [h2.x, h2.y]]);
-    queueJunctionWire([[h2.x, h2.y], [dBot.x, h2.y], [dBot.x, dBot.y]]);
-    // H_load Pin 1 -> D_flyback Cathode -> 3V3 Power T-bar (real T-junction, 0 DRC)
+    // Q1 Collector -> H_load Pin 2 -> D_flyback Anode (strictly at/below min(h2.y, dBot.y) so wire NEVER overlaps D1 pin shaft!)
+    const lowBusY = snap5(Math.min(h2.y, dBot.y));
+    const h2ToDiode = [[h2.x, h2.y]];
+    if (lowBusY !== h2.y) h2ToDiode.push([h2.x, lowBusY]);
+    h2ToDiode.push([dBot.x, lowBusY]);
+    if (lowBusY !== dBot.y) h2ToDiode.push([dBot.x, dBot.y]);
+    queueJunctionWire(h2ToDiode);
+    queueJunctionWire([[qC.x, qC.y], [h2.x, qC.y], [h2.x, lowBusY]]);
+    // H_load Pin 1 -> D_flyback Cathode -> loadVccNet Power T-bar (real T-junction, 0 DRC)
     const pwrBusY = snap5(Math.max(h1.y, dTop.y) + 10);
+    const pwrFlagY = snap5(Math.max(ctrlY + 5, pwrBusY + 15));
     queueJunctionWire([[h1.x, h1.y], [h1.x, pwrBusY], [dTop.x, pwrBusY], [dTop.x, dTop.y]]);
-    queueJunctionWire([[dTop.x, pwrBusY], [dTop.x, ctrlY + 5]]);
-    await addFlag('Power', '3V3', dTop.x, ctrlY + 5, 0);
+    queueJunctionWire([[dTop.x, pwrBusY], [dTop.x, pwrFlagY]]);
+    await addFlag('Power', loadVccNet, dTop.x, pwrFlagY, 0);
   } else if (slot.kind === 'gpio_hdr') {
     // 2P Header (Buzzer / Relay / GPIO): Pin 1 outward signal stub, Pin 2 down to real Ground symbol clear of Name text!
     const blk = SPEC.blocks[slot.block_indices[0]];

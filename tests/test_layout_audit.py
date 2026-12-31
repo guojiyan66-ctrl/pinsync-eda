@@ -82,6 +82,8 @@ class TestLayoutAuditGate(unittest.TestCase):
         js = generate_live_layout_audit_js(page_name="P1")
         self.assertIn("sch_PrimitiveRectangle.getAll", js)
         self.assertIn("netlabel_on_body", js)
+        self.assertIn("wirePinOverlaps", js)
+        self.assertIn("collinear_wire_on_pin", js)
         self.assertIn("sch_Drc.check(true, false, true)", js)
 
         parser = build_parser()
@@ -89,6 +91,37 @@ class TestLayoutAuditGate(unittest.TestCase):
         self.assertEqual(ns.command, "audit-layout")
         self.assertEqual(ns.project, "555")
         self.assertEqual(ns.format, "json")
+
+    def test_catches_wire_pin_overlap_netflag_and_attr_frame_escape(self) -> None:
+        rep = audit_schematic_geometry(
+            frames=[{"title": "1. Relay Driver", "minX": 45, "minY": 205, "maxX": 300, "maxY": 425}],
+            drc_count=0,
+            netflag_collisions=[
+                {"flagNet": "3V3", "designator": "R5", "message": "Power symbol '3V3' collides with R5 body."}
+            ],
+            attr_frame_escapes=[
+                {"designator": "J2", "key": "name", "text": "HDR-M_2.54_1x4P", "message": "J2.name extends outside frame."}
+            ],
+            wire_pin_overlaps=[
+                {
+                    "kind": "collinear_wire_on_pin",
+                    "designator": "D1",
+                    "pinNumber": "2",
+                    "pinName": "A",
+                    "overlapUnits": 10.0,
+                    "message": "Wire overlaps 'D1' pin 2 (A) shaft by 10.0u instead of terminating cleanly at endpoint.",
+                }
+            ],
+        )
+        self.assertFalse(rep.passed)
+        self.assertEqual(rep.netflag_collision_count, 1)
+        self.assertEqual(rep.attr_frame_escape_count, 1)
+        self.assertEqual(rep.wire_pin_overlap_count, 1)
+        codes = {v.code for v in rep.violations}
+        self.assertIn("NETFLAG_BODY_COLLISION", codes)
+        self.assertIn("ATTR_OUTSIDE_FRAME", codes)
+        self.assertIn("WIRE_PIN_OVERLAP", codes)
+        self.assertIn("Wire/Pin Overlaps**: 1", rep.to_markdown())
 
 
 if __name__ == "__main__":

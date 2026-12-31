@@ -10,7 +10,7 @@ description: >-
   verified 10-grid-aligned JLCEDA Source API ECO writeback scripts, synthesize
   clean 0-DRC schematics directly from firmware pin definitions (`pinsync
   synth-sch`), and auto-tidy / relayout any existing JLCEDA schematic with
-  10-rule geometry audit gate + PMARS Refine auto-heal (`pinsync tidy` /
+  13-rule geometry audit gate + PMARS Refine auto-heal (`pinsync tidy` /
   `pinsync audit-layout`).
 ---
 
@@ -99,10 +99,10 @@ pinsync tidy --project <project-name> --page <sheet-name> --out tmp/tidy_out
 # Full two-row A4 modular auto-relayout (re-packs parts + rebuilds clean nets + 0-diff equivalence proof):
 pinsync tidy --project <project-name> --relayout --out tmp/relayout_out
 
-# Standalone read-only 10-rule geometry & visual quality gate (frame overlap, A4 border/title-block clearance, NetLabel/attr/wire collisions, frame escapes, 0 DRC):
+# Standalone read-only 13-rule geometry & visual quality gate (frame overlap, A4 border/title-block clearance, NetLabel/attr/netflag/wire-on-pin-shaft collisions, component & attr frame escapes, 0 DRC):
 pinsync audit-layout --project <project-name> --format markdown
 ```
-Both `synth-sch --apply-live` and `tidy` automatically enforce the 10-rule electrical + geometry quality gate and run up to 2 **PMARS Refine** auto-heal passes (dynamically tightening margins/gaps and re-verifying) before reporting `converged: true`.
+Both `synth-sch --apply-live` and `tidy` automatically enforce the 13-rule electrical + geometry quality gate and run up to 2 **PMARS Refine** auto-heal passes (dynamically tightening margins/gaps and re-verifying) before reporting `converged: true`.
 
 ### Step 8: PCB-Side 10-Rule DFM, Placement & DRC Audit (`pinsync pcb-audit`)
 Before exporting Gerbers, run the read-only JLCPCB-calibrated PCB audit (works both live against JLCEDA Pro and offline on `.eprj3`/`.epcb2`/`.json`, with optional `--schematic` BOM parity & placement room grouping):
