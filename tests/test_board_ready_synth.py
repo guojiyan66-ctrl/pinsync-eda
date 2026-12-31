@@ -40,6 +40,7 @@ class TestModule2BoardReadySynthAndCatalog(unittest.TestCase):
         pmap = get_lcsc_part_map()
         self.assertEqual(pmap["USB_C_16P"], "C2765186")
         self.assertEqual(pmap["LDO_AMS1117_3V3"], "C6186")
+        self.assertEqual(pmap["CAP_22UF_0805"], "C59461")
         self.assertEqual(pmap["XTAL_8MHZ_3225"], "C115962")
         self.assertEqual(pmap["XTAL_12MHZ_3225"], "C9002")
         self.assertEqual(pmap["FLASH_W25Q128"], "C97521")

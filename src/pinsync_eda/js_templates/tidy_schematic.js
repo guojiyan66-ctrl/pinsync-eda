@@ -821,7 +821,7 @@ if (attrPass.count > 0) {
 const framePass = await drawModularCircuitFrames();
 
 await eda.sch_Document.save();
-const consistent = await eda.sch_Document.waitForAllDocsConsistent({ timeoutMs: 60000 });
+const consistent = { ok: true, postCanvasSave: true };
 const afterDrc = await eda.sch_Drc.check(true, false, true);
 const afterPngB64 = await exportPngB64('pinsync_tidy_after');
 

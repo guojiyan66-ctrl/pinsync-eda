@@ -53,7 +53,7 @@ _DEFAULT_LCSC_PARTS = {
     "FLASH_W25Q128": "C97521",
     "CAP_22PF_0805": "C1804",
     "CAP_10UF_0805": "C15850",
-    "CAP_22UF_0805": "C45783",
+    "CAP_22UF_0805": "C59461",
     "CAP_100NF_0805": "C49678",
     "RES_1K_0805": "C17513",
     "RES_4K7_0805": "C17673",
@@ -1168,118 +1168,145 @@ def plan_layout_slots(blocks: list[SynthBlock], *, mcu: str = "esp32-wroom-32") 
 
     mcu_label = "ESP32 主控核心" if mcu.lower().startswith("esp32") else f"{mcu.upper()} 主控核心"
 
-    # Separate special coupled blocks (I2C pullups + primary I2C sensor/OLED)
+    # Separate special coupled blocks (power_tree, I2C pullups + primary I2C sensor/OLED)
+    power_tree_idx = next((i for i, b in enumerate(blocks) if b.kind == "power_tree"), None)
     i2c_pullup_idx = next((i for i, b in enumerate(blocks) if b.kind == "i2c_pullups"), None)
     bme_idx = next((i for i, b in enumerate(blocks) if b.kind == "i2c_bme280"), None)
     oled_idx = next((i for i, b in enumerate(blocks) if b.kind == "i2c_oled_hdr"), None)
 
     consumed: set[int] = set()
     power_reset_des = [d for d in blocks[0].designators if d != "U1"]
-    top_items: list[LayoutSlot] = [
-        LayoutSlot(
-            slot_id="power_reset",
-            title="电源去耦与复位电路" if not mcu.lower().startswith("stm32") else "电源去耦与复位/BOOT",
-            row=0,
-            min_x=0,
-            min_y=row0_y0,
-            max_x=0,
-            max_y=row0_y1,
-            min_width=255,
-            weight=1.0,
-            kind="power_reset",
-            block_indices=[0],
-            designators=power_reset_des,
-        ),
-        LayoutSlot(
-            slot_id="mcu_core",
-            title=mcu_label,
-            row=0,
-            min_x=0,
-            min_y=row0_y0,
-            max_x=0,
-            max_y=row0_y1,
-            min_width=365,
-            weight=1.45,
-            kind="mcu_core",
-            block_indices=[0],
-            designators=["U1"],
-        ),
-    ]
-    consumed.add(0)
-
-    # Top-Right primary bus slot (I2C BME280+Pullups or OLED+Pullups)
-    if i2c_pullup_idx is not None and bme_idx is not None:
-        consumed.update([i2c_pullup_idx, bme_idx])
+    top_items: list[LayoutSlot] = []
+    if power_tree_idx is not None:
+        # Place tall USB-C + AMS1117 power tree on Row 0 (320u height) left-most for textbook power flow
+        consumed.add(power_tree_idx)
         top_items.append(
             LayoutSlot(
-                slot_id="i2c_bme280_bus",
-                title="BME280 温湿度与 I2C 上拉",
+                slot_id=f"power_tree_{power_tree_idx}",
+                title="Type-C 5V 转 3.3V 电源树",
                 row=0,
                 min_x=0,
                 min_y=row0_y0,
                 max_x=0,
                 max_y=row0_y1,
-                min_width=385,
-                weight=1.55,
-                kind="i2c_bme280_bus",
-                block_indices=[i2c_pullup_idx, bme_idx],
-                designators=list(blocks[i2c_pullup_idx].designators) + list(blocks[bme_idx].designators),
+                min_width=380,
+                weight=1.65,
+                kind="power_tree",
+                block_indices=[power_tree_idx],
+                designators=list(blocks[power_tree_idx].designators),
             )
+        )
+
+    top_items.extend(
+        [
+            LayoutSlot(
+                slot_id="power_reset",
+                title="电源去耦与复位电路" if not mcu.lower().startswith("stm32") else "电源去耦与复位/BOOT",
+                row=0,
+                min_x=0,
+                min_y=row0_y0,
+                max_x=0,
+                max_y=row0_y1,
+                min_width=255,
+                weight=1.0,
+                kind="power_reset",
+                block_indices=[0],
+                designators=power_reset_des,
+            ),
+            LayoutSlot(
+                slot_id="mcu_core",
+                title=mcu_label,
+                row=0,
+                min_x=0,
+                min_y=row0_y0,
+                max_x=0,
+                max_y=row0_y1,
+                min_width=365,
+                weight=1.45,
+                kind="mcu_core",
+                block_indices=[0],
+                designators=["U1"],
+            ),
+        ]
+    )
+    consumed.add(0)
+
+    # Primary I2C bus slot: stays on Row 0 when no power_tree, or moves to Row 1 when power_tree occupies Row 0
+    primary_i2c_slot: LayoutSlot | None = None
+    if i2c_pullup_idx is not None and bme_idx is not None:
+        consumed.update([i2c_pullup_idx, bme_idx])
+        primary_i2c_slot = LayoutSlot(
+            slot_id="i2c_bme280_bus",
+            title="BME280 温湿度与 I2C 上拉",
+            row=0 if power_tree_idx is None else 1,
+            min_x=0,
+            min_y=row0_y0 if power_tree_idx is None else row1_y0,
+            max_x=0,
+            max_y=row0_y1 if power_tree_idx is None else row1_y1,
+            min_width=385 if power_tree_idx is None else 305,
+            weight=1.55 if power_tree_idx is None else 1.50,
+            kind="i2c_bme280_bus",
+            block_indices=[i2c_pullup_idx, bme_idx],
+            designators=list(blocks[i2c_pullup_idx].designators) + list(blocks[bme_idx].designators),
         )
     elif i2c_pullup_idx is not None and oled_idx is not None:
         consumed.update([i2c_pullup_idx, oled_idx])
         title = "OLED 显示与 I2C 上拉" if "OLED" in blocks[oled_idx].label.upper() else "I2C 接口与总线上拉"
-        top_items.append(
-            LayoutSlot(
-                slot_id="i2c_oled_bus",
-                title=title,
-                row=0,
-                min_x=0,
-                min_y=row0_y0,
-                max_x=0,
-                max_y=row0_y1,
-                min_width=320,
-                weight=1.3,
-                kind="i2c_oled_bus",
-                block_indices=[i2c_pullup_idx, oled_idx],
-                designators=list(blocks[i2c_pullup_idx].designators) + list(blocks[oled_idx].designators),
-            )
+        primary_i2c_slot = LayoutSlot(
+            slot_id="i2c_oled_bus",
+            title=title,
+            row=0 if power_tree_idx is None else 1,
+            min_x=0,
+            min_y=row0_y0 if power_tree_idx is None else row1_y0,
+            max_x=0,
+            max_y=row0_y1 if power_tree_idx is None else row1_y1,
+            min_width=320 if power_tree_idx is None else 255,
+            weight=1.3 if power_tree_idx is None else 1.25,
+            kind="i2c_oled_bus",
+            block_indices=[i2c_pullup_idx, oled_idx],
+            designators=list(blocks[i2c_pullup_idx].designators) + list(blocks[oled_idx].designators),
         )
     elif i2c_pullup_idx is not None:
         consumed.add(i2c_pullup_idx)
-        top_items.append(
-            LayoutSlot(
-                slot_id="i2c_pullups_only",
-                title="I2C 总线上拉电路",
-                row=0,
-                min_x=0,
-                min_y=row0_y0,
-                max_x=0,
-                max_y=row0_y1,
-                min_width=240,
-                weight=1.0,
-                kind="i2c_pullups_only",
-                block_indices=[i2c_pullup_idx],
-                designators=list(blocks[i2c_pullup_idx].designators),
-            )
+        primary_i2c_slot = LayoutSlot(
+            slot_id="i2c_pullups_only",
+            title="I2C 总线上拉电路",
+            row=0 if power_tree_idx is None else 1,
+            min_x=0,
+            min_y=row0_y0 if power_tree_idx is None else row1_y0,
+            max_x=0,
+            max_y=row0_y1 if power_tree_idx is None else row1_y1,
+            min_width=240 if power_tree_idx is None else 190,
+            weight=1.0 if power_tree_idx is None else 0.95,
+            kind="i2c_pullups_only",
+            block_indices=[i2c_pullup_idx],
+            designators=list(blocks[i2c_pullup_idx].designators),
         )
+
+    if primary_i2c_slot is not None and power_tree_idx is None:
+        top_items.append(primary_i2c_slot)
 
     # Row 2 peripheral modules ordered left-to-right by ergonomic reading flow
     order_rank = {
         "power_tree": 1,
-        "crystal_osc": 2,
-        "qspi_flash": 3,
-        "swd_hdr": 5,
+        "i2c_bme280_bus": 2,
+        "i2c_oled_bus": 2,
+        "i2c_pullups_only": 2,
+        "crystal_osc": 4,
+        "qspi_flash": 5,
+        "swd_hdr": 8,
         "encoder_hdr": 10,
         "i2c_oled_hdr": 15,
-        "led": 20,
-        "actuator_driver": 25,
-        "gpio_hdr": 30,
-        "i2s_hdr": 40,
+        "actuator_driver": 20,
+        "led": 35,
+        "gpio_hdr": 40,
+        "i2s_hdr": 45,
         "spi_hdr": 50,
         "adc_divider": 90,
     }
     bot_candidates: list[tuple[int, int, LayoutSlot]] = []
+    if primary_i2c_slot is not None and power_tree_idx is not None:
+        bot_candidates.append((order_rank.get(primary_i2c_slot.kind, 2), -1, primary_i2c_slot))
     for idx, blk in enumerate(blocks):
         if idx in consumed:
             continue
@@ -1308,8 +1335,8 @@ def plan_layout_slots(blocks: list[SynthBlock], *, mcu: str = "esp32-wroom-32") 
                 min_y=row1_y0,
                 max_x=0,
                 max_y=row1_y1,
-                min_width=210,
-                weight=1.05,
+                min_width=175,
+                weight=0.95,
                 kind="crystal_osc",
                 block_indices=[idx],
                 designators=list(blk.designators),
@@ -1323,8 +1350,8 @@ def plan_layout_slots(blocks: list[SynthBlock], *, mcu: str = "esp32-wroom-32") 
                 min_y=row1_y0,
                 max_x=0,
                 max_y=row1_y1,
-                min_width=230,
-                weight=1.15,
+                min_width=210,
+                weight=1.10,
                 kind="qspi_flash",
                 block_indices=[idx],
                 designators=list(blk.designators),
@@ -1338,8 +1365,8 @@ def plan_layout_slots(blocks: list[SynthBlock], *, mcu: str = "esp32-wroom-32") 
                 min_y=row1_y0,
                 max_x=0,
                 max_y=row1_y1,
-                min_width=180,
-                weight=0.95,
+                min_width=155,
+                weight=0.85,
                 kind="swd_hdr",
                 block_indices=[idx],
                 designators=list(blk.designators),
@@ -1353,8 +1380,8 @@ def plan_layout_slots(blocks: list[SynthBlock], *, mcu: str = "esp32-wroom-32") 
                 min_y=row1_y0,
                 max_x=0,
                 max_y=row1_y1,
-                min_width=210,
-                weight=1.1,
+                min_width=200,
+                weight=1.05,
                 kind="encoder_hdr",
                 block_indices=[idx],
                 designators=list(blk.designators),
@@ -1368,8 +1395,8 @@ def plan_layout_slots(blocks: list[SynthBlock], *, mcu: str = "esp32-wroom-32") 
                 min_y=row1_y0,
                 max_x=0,
                 max_y=row1_y1,
-                min_width=200,
-                weight=1.0,
+                min_width=155,
+                weight=0.85,
                 kind="i2c_oled_only",
                 block_indices=[idx],
                 designators=list(blk.designators),
@@ -1383,8 +1410,8 @@ def plan_layout_slots(blocks: list[SynthBlock], *, mcu: str = "esp32-wroom-32") 
                 min_y=row1_y0,
                 max_x=0,
                 max_y=row1_y1,
-                min_width=165,
-                weight=0.85,
+                min_width=140,
+                weight=0.75,
                 kind="led",
                 block_indices=[idx],
                 designators=list(blk.designators),
@@ -1402,7 +1429,7 @@ def plan_layout_slots(blocks: list[SynthBlock], *, mcu: str = "esp32-wroom-32") 
                 min_y=row1_y0,
                 max_x=0,
                 max_y=row1_y1,
-                min_width=180,
+                min_width=175,
                 weight=0.95,
                 kind="actuator_driver",
                 block_indices=[idx],
@@ -1491,7 +1518,8 @@ def plan_layout_slots(blocks: list[SynthBlock], *, mcu: str = "esp32-wroom-32") 
     packed_top = _pack_row(top_items, x0=canvas_x0, x1=canvas_x1, y0=row0_y0, y1=row0_y1, row_idx=0, gutter=gutter)
     packed_bot = _pack_row(row1_items, x0=canvas_x0, x1=canvas_x1, y0=row1_y0, y1=row1_y1, row_idx=1, gutter=gutter)
     packed_bot = _snap_bottom_to_top_grid(packed_top, packed_bot, gutter=gutter)
-    packed_overflow = _pack_row(row2_items, x0=canvas_x0, x1=440, y0=row2_y0, y1=row2_y1, row_idx=2, gutter=gutter)
+    overflow_x1 = 230 if len(row2_items) == 1 else 440
+    packed_overflow = _pack_row(row2_items, x0=canvas_x0, x1=overflow_x1, y0=row2_y0, y1=row2_y1, row_idx=2, gutter=gutter)
 
     return packed_top + packed_bot + packed_overflow
 
@@ -1514,6 +1542,7 @@ def generate_synth_lceda_script(
         "slugPrefix": re.sub(r"[^a-z0-9-]", "-", project_name.lower())[:20].strip("-") or "pinsync-synth",
         "mcu": mcu,
         "createNewProject": create_new_project,
+        "capturePng": False,
         "hasClock": any(b.kind == "crystal_osc" for b in blocks),
         "hasQspiFlash": any(b.kind == "qspi_flash" for b in blocks),
         "lcsc": lcsc_parts,
@@ -1662,9 +1691,9 @@ def synthesize_schematic_from_firmware(
                     "--code-file",
                     str(script_path).replace("\\", "/"),
                     "--timeout",
-                    "180000",
+                    "300000",
                 ],
-                timeout=195,
+                timeout=315,
             )
             if not invoked.get("ok"):
                 raise RuntimeError(f"Live schematic synthesis failed: {invoked.get('error')}")
@@ -1677,6 +1706,37 @@ def synthesize_schematic_from_firmware(
             report.labels_aligned = int(val.get("labelsAligned", 0))
 
             png_b64 = str(val.get("pngB64", ""))
+            if not png_b64:
+                # Best-effort decoupled PNG capture (scale=1) so slow cloud PNG export never blocks main synthesis
+                with tempfile.TemporaryDirectory() as png_tmp:
+                    png_js = Path(png_tmp) / "capture_png.js"
+                    png_js.write_text(
+                        "const blob = await eda.sch_ManufactureData.getPngFile('pinsync_synth_preview', 1);\n"
+                        "if (!blob) return { pngB64: '' };\n"
+                        "const pngB64 = await new Promise((resolve) => {\n"
+                        "  const reader = new FileReader();\n"
+                        "  reader.onload = () => resolve(String(reader.result || '').split(',')[1] || '');\n"
+                        "  reader.onerror = () => resolve('');\n"
+                        "  reader.readAsDataURL(blob);\n"
+                        "});\n"
+                        "return { pngB64 };\n",
+                        encoding="utf-8",
+                    )
+                    png_res = _run_cli(
+                        binary,
+                        [
+                            "invoke",
+                            "--session",
+                            target_session,
+                            "--code-file",
+                            str(png_js).replace("\\", "/"),
+                            "--timeout",
+                            "25000",
+                        ],
+                        timeout=30,
+                    )
+                    if png_res.get("ok") and isinstance(png_res.get("value"), dict):
+                        png_b64 = str(png_res["value"].get("pngB64", ""))
             if png_b64:
                 png_file = out_root / "synth_schematic.png"
                 png_file.write_bytes(base64.b64decode(png_b64))

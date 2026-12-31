@@ -59,10 +59,10 @@ parts:
   XTAL_8MHZ_3225:
     lcsc: C115962
     value: 8MHz
-    footprint: SMD-3225_4P
+    footprint: SMD-5032_2P
     category: crystal
     jlcpcb_basic: true
-    description: YXC 8MHz 20pF 10ppm SMD3225-4P crystal for STM32 HSE
+    description: YXC 8MHz 20pF 10ppm SMD5032-2P crystal for STM32 HSE (verified on JLCEDA Pro v4.1.148)
   XTAL_12MHZ_3225:
     lcsc: C9002
     value: 12MHz
@@ -101,12 +101,12 @@ parts:
     jlcpcb_basic: true
     description: 10uF 25V X5R 0805 bulk decoupling capacitor
   CAP_22UF_0805:
-    lcsc: C45783
+    lcsc: C59461
     value: 22uF
-    footprint: C0805
+    footprint: C0603
     category: capacitor
     jlcpcb_basic: true
-    description: 22uF 16V X5R 0805 LDO output filter capacitor
+    description: 22uF 6.3V X5R Samsung LDO output filter capacitor (verified 2-pin symbol on JLCEDA Pro v4.1.148)
 
   # Resistors (0805 1% Basic Parts)
   RES_1K_0805:

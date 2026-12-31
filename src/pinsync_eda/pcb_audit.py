@@ -252,6 +252,14 @@ class PcbAuditReport:
         return "\n".join(lines) + "\n"
 
 
+def _format_drc_obj(obj: Any) -> str:
+    if isinstance(obj, dict):
+        tn = str(obj.get("typeName") or "").strip()
+        sf = str(obj.get("suffix") or obj.get("name") or "").strip()
+        return f"{tn} {sf}".strip() or str(obj)
+    return str(obj or "").strip()
+
+
 def _flatten_pcb_drc_tree(drc_raw: list[Any]) -> list[dict[str, str]]:
     """Flatten JLCEDA Pro `pcb_Drc.check(true, false, true)` grouped category tree."""
     flat: list[dict[str, str]] = []
@@ -267,14 +275,6 @@ def _flatten_pcb_drc_tree(drc_raw: list[Any]) -> list[dict[str, str]]:
                 walk(item, parent_rule)
             return
         if isinstance(node, dict):
-            rule = str(
-                node.get("rule")
-                or node.get("name")
-                or node.get("errorType")
-                or node.get("title")
-                or parent_rule
-                or "PCB_DRC"
-            )
             nested = None
             for key in ("list", "children", "errors", "items", "violations"):
                 val = node.get(key)
@@ -282,17 +282,41 @@ def _flatten_pcb_drc_tree(drc_raw: list[Any]) -> list[dict[str, str]]:
                     nested = val
                     break
             if nested is not None:
+                # Top-level category carries `name` (e.g. "Connection Error"); nested net-group carries net name.
+                next_rule = parent_rule or str(
+                    node.get("errorType") or node.get("rule") or node.get("name") or node.get("title") or "PCB_DRC"
+                )
                 for child in nested:
-                    walk(child, rule)
-            else:
+                    walk(child, next_rule)
+                return
+
+            rule = str(
+                node.get("errorType")
+                or node.get("rule")
+                or parent_rule
+                or node.get("name")
+                or node.get("title")
+                or "PCB_DRC"
+            )
+            obj1_str = _format_drc_obj(node.get("obj1"))
+            obj2_str = _format_drc_obj(node.get("obj2"))
+            expl = node.get("explanation")
+            msg = ""
+            if isinstance(expl, dict) and expl.get("str"):
+                msg = str(expl["str"])
+                if obj1_str:
+                    msg = msg.replace("{obj1}", obj1_str)
+                if obj2_str:
+                    msg = msg.replace("{obj2}", obj2_str)
+            if not msg:
                 msg = str(
                     node.get("message")
                     or node.get("description")
-                    or node.get("errorObj")
                     or node.get("detail")
+                    or (f"{obj1_str} <-> {obj2_str}" if obj1_str and obj2_str else obj1_str)
                     or rule
                 )
-                flat.append({"rule": rule, "message": msg})
+            flat.append({"rule": rule, "message": msg, "net": str(node.get("net") or "")})
 
     walk(drc_raw)
     return flat
@@ -312,6 +336,16 @@ def _is_mcu_or_ic(comp: PcbComponent) -> bool:
     if des.startswith("U"):
         return True
     return any(tok in blob for tok in ("ESP32", "STM32", "RP2040", "ATMEGA", "NRF52", "LQFP", "QFN", "WROOM"))
+
+
+def _is_mcu_component(comp: PcbComponent, pads_by_comp: dict[str, list[PcbPad]]) -> bool:
+    """Distinguish true MCUs (STM32/ESP32/RP2040/high-pin-count U*) from LDOs/sensors."""
+    blob = f"{comp.name} {comp.footprint}".upper()
+    if any(tok in blob for tok in ("AMS1117", "LDO", "TP4056", "BME280", "BMP280", "W25Q", "MAX485", "CH340")):
+        return False
+    if any(tok in blob for tok in ("ESP32", "STM32", "RP2040", "ATMEGA", "NRF52", "CH32", "GD32", "PIC", "MCU")):
+        return True
+    return comp.designator.upper().startswith("U") and len(pads_by_comp.get(comp.designator, [])) >= 16
 
 
 def _is_decoupling_cap(comp: PcbComponent, comp_pads: list[PcbPad]) -> tuple[bool, str]:
@@ -740,7 +774,7 @@ def load_pcb_snapshot(source: str | Path, *, pcb_name: str | None = None) -> Pcb
 
 
 def _suggest_pcb_rooms_from_schematic(sch_ir: HardwareIR) -> list[dict[str, Any]]:
-    """Group schematic components into functional PCB placement rooms."""
+    """Group schematic components into functional PCB placement rooms using both roles and net connectivity."""
     rooms: dict[str, list[str]] = {
         "1. Power & Regulation": [],
         "2. MCU Core & Decoupling": [],
@@ -748,17 +782,32 @@ def _suggest_pcb_rooms_from_schematic(sch_ir: HardwareIR) -> list[dict[str, Any]
         "4. Connectors & Debug": [],
         "5. Peripherals & Drivers": [],
     }
+    nets_by_des: dict[str, set[str]] = {}
+    for net in sch_ir.nets:
+        n_up = net.name.strip().upper()
+        for ep in net.endpoints:
+            nets_by_des.setdefault(ep.designator.strip(), set()).add(n_up)
+
     for comp in sch_ir.components:
         des = comp.designator.strip()
         if not des:
             continue
         blob = f"{comp.name} {comp.device} {comp.role}".upper()
-        if any(k in blob for k in ("AMS1117", "LDO", "TP4056", "TYPE-C", "USB_C", "BUCK", "REG")):
+        cnets = nets_by_des.get(des, set())
+        if any(k in blob for k in ("AMS1117", "LDO", "TP4056", "TYPE-C", "USB_C", "BUCK", "REG")) or any(
+            n in cnets for n in ("VBUS_5V", "VBUS", "CC1", "CC2", "VBAT")
+        ):
             rooms["1. Power & Regulation"].append(des)
         elif comp.role == "mcu" or any(k in blob for k in ("ESP32", "STM32", "RP2040")):
             rooms["2. MCU Core & Decoupling"].append(des)
-        elif des.startswith(("Y", "X")) or any(k in blob for k in ("XTAL", "CRYSTAL", "W25Q", "FLASH")):
+        elif des.startswith(("Y", "X")) or any(k in blob for k in ("XTAL", "CRYSTAL", "W25Q", "FLASH")) or any(
+            n in cnets or n.startswith("QSPI_") for n in ("OSC_IN", "OSC_OUT", "XIN", "XOUT", "XOUT_XTAL")
+        ):
             rooms["3. Clock & Boot Memory"].append(des)
+        elif any(n in cnets for n in ("NRST", "ESP_EN", "MCU_RUN", "BOOT0")) or (
+            des.startswith("C") and any(_is_power_net(n) for n in cnets) and any(_is_gnd_net(n) for n in cnets)
+        ):
+            rooms["2. MCU Core & Decoupling"].append(des)
         elif comp.role == "connector" or des.startswith(("J", "SW", "H")):
             rooms["4. Connectors & Debug"].append(des)
         else:
@@ -776,19 +825,33 @@ def audit_pcb_snapshot(
     cfg = get_pcb_dfm_params(overrides=dfm_overrides)
     findings: list[PcbAuditFinding] = []
 
-    # Rule 1: Native JLCEDA PCB DRC
+    # Rule 1: Native JLCEDA PCB DRC (grouped concisely by rule category)
     flat_drc = _flatten_pcb_drc_tree(snapshot.drc_raw)
     if flat_drc:
-        for item in flat_drc[:25]:
-            findings.append(
-                PcbAuditFinding(
-                    code="PCB_DRC_VIOLATION",
-                    severity="ERROR",
-                    location=item["rule"],
-                    message=f"Native PCB DRC violation ({item['rule']}): {item['message']}",
-                    suggestion="Resolve DRC clearance/short violation in JLCEDA Pro PCB editor.",
+        grouped_drc: dict[str, list[dict[str, str]]] = {}
+        for item in flat_drc:
+            grouped_drc.setdefault(item["rule"], []).append(item)
+        for rule_name, items in grouped_drc.items():
+            for sample in items[:3]:
+                findings.append(
+                    PcbAuditFinding(
+                        code="PCB_DRC_VIOLATION",
+                        severity="ERROR",
+                        location=rule_name,
+                        message=f"Native PCB DRC ({rule_name}): {sample['message']}",
+                        suggestion="Resolve DRC clearance/connection violation in JLCEDA Pro PCB editor.",
+                    )
                 )
-            )
+            if len(items) > 3:
+                findings.append(
+                    PcbAuditFinding(
+                        code="PCB_DRC_VIOLATION",
+                        severity="ERROR",
+                        location=rule_name,
+                        message=f"... plus {len(items) - 3} additional '{rule_name}' DRC violation(s) ({len(items)} total).",
+                        suggestion="Open JLCEDA Pro DRC panel to inspect and resolve all items in this category.",
+                    )
+                )
     elif not snapshot.drc_passed:
         findings.append(
             PcbAuditFinding(
@@ -819,10 +882,11 @@ def audit_pcb_snapshot(
         if pad.component:
             pads_by_comp.setdefault(pad.component, []).append(pad)
 
-    # Identify MCUs/ICs and their power pads
-    mcu_comps = [c for c in snapshot.components if _is_mcu_or_ic(c)]
+    # Identify all ICs (for decoupling caps) and true MCUs (for crystal proximity)
+    ic_comps = [c for c in snapshot.components if _is_mcu_or_ic(c)]
+    true_mcus = [c for c in ic_comps if _is_mcu_component(c, pads_by_comp)] or ic_comps
     ic_power_pads: list[tuple[str, PcbPad]] = []
-    for ic in mcu_comps:
+    for ic in ic_comps:
         for pad in pads_by_comp.get(ic.designator, []):
             if _is_power_net(pad.net):
                 ic_power_pads.append((ic.designator, pad))
@@ -879,11 +943,11 @@ def audit_pcb_snapshot(
             )
         )
 
-    # Rule 4: Crystal oscillator proximity to MCU
+    # Rule 4: Crystal oscillator proximity to true MCU (never LDOs/sensors)
     xtal_warn = float(cfg["crystalWarnDistanceMm"])
     for comp in snapshot.components:
-        if _is_crystal(comp) and mcu_comps:
-            nearest_mcu = min(mcu_comps, key=lambda m: math.hypot(comp.x_mm - m.x_mm, comp.y_mm - m.y_mm))
+        if _is_crystal(comp) and true_mcus:
+            nearest_mcu = min(true_mcus, key=lambda m: math.hypot(comp.x_mm - m.x_mm, comp.y_mm - m.y_mm))
             dist = math.hypot(comp.x_mm - nearest_mcu.x_mm, comp.y_mm - nearest_mcu.y_mm)
             if dist > xtal_warn:
                 findings.append(

@@ -123,10 +123,25 @@ class TestModule4PcbAudit(unittest.TestCase):
             drc_passed=False,
             drc_raw=[
                 {
-                    "name": "Clearance",
-                    "children": [
-                        {"message": "Track SPI_CLK too close to Pad U1.24"},
-                        {"message": "Via overlaps pad"},
+                    "name": "Connection Error",
+                    "list": [
+                        {
+                            "name": "3V3",
+                            "list": [
+                                {
+                                    "errorType": "Connection Error",
+                                    "obj1": {"typeName": "SMD Pad", "suffix": "(3V3): U1_24"},
+                                    "net": "3V3",
+                                    "explanation": {"str": "{obj1} is disconnected from other objects"},
+                                },
+                                {
+                                    "errorType": "Connection Error",
+                                    "obj1": {"typeName": "SMD Pad", "suffix": "(3V3): C1_1"},
+                                    "net": "3V3",
+                                    "explanation": {"str": "{obj1} is disconnected from other objects"},
+                                },
+                            ],
+                        }
                     ],
                 }
             ],
@@ -134,7 +149,8 @@ class TestModule4PcbAudit(unittest.TestCase):
 
         rep = audit_pcb_snapshot(snap)
         self.assertFalse(rep.passed)
-        self.assertEqual(rep.drc_count, 2)  # Grouped DRC tree properly flattened!
+        self.assertEqual(rep.drc_count, 2)  # Live JLCEDA 3-level DRC tree properly flattened!
+        self.assertTrue(any("SMD Pad (3V3): U1_24" in f.message for f in rep.findings))
         codes = {f.code for f in rep.findings}
         expected_codes = {
             "PCB_DRC_VIOLATION",

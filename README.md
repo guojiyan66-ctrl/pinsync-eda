@@ -88,6 +88,18 @@ pinsync synth-sch --firmware examples/case7_stm32_smart_controller/stm32_control
 |---|---|
 | ![ESP32气象站](./docs/images/live_synth_weather_station.png) | ![STM32智能控制器](./docs/images/live_synth_stm32_controller.png) |
 
+**可打板级 `--board-ready` 真机实测（`STM32F103 + Type-C 5V→3.3V AMS1117 电源树 + 8MHz 外部晶振 + 双 I²C + SWD + 继电器 S8050/SS14`，26 器件 / 9 模块 · `audit-layout` 10/10 PASS · `0 DRC` · `0 Lint --strict-power` · `0 Diff`）**：
+
+```bash
+# 一键生成可打板完整最小系统并联动 PCB 导入 + 10 项 DFM 审计
+pinsync synth-sch --firmware examples/case7_stm32_smart_controller/stm32_controller.h --name STM32_BoardReady --board-ready --out tmp/stm32_br --apply-live
+pinsync pcb-audit --live --schematic tmp/stm32_br/synth_ir.json --format markdown
+```
+
+![STM32可打板级码生图真机实测](./docs/images/live_synth_stm32_boardready.png)
+
+> 同步真机实测 `PCB_Document.importChanges()` 导入 `PCB1`（26 封装 / 125 焊盘）后直接执行 `pinsync pcb-audit --live --schematic`：实测精准展平 JLCEDA 原生 3 级 DRC 树（提取 `SMD Pad (3V3): U3_8` 等逐焊盘详情并按类聚拢）、统计 `72` 条未布飞线、实测去耦电容到 `U2` 电源焊盘与 `Y1` 晶振到 `U1` 主控的毫米级距离、校验原理图 ↔ PCB `26/26` 器件 0 缺漏，并自动按网络连接输出 5 组 PCB 分房建议。
+
 ---
 
 ### 3. 存量原理图一键美化与模块化分框（`pinsync tidy`）

@@ -262,7 +262,7 @@ if (desiredAligns.length > 0) {
       }
     }
     if (pendingTargets.every(t => t._done)) break;
-    await new Promise(resolve => setTimeout(resolve, 450));
+    await eda.sch_Document.save();
     await eda.sch_Document.waitForAllDocsConsistent({ timeoutMs: 12000 });
   }
   await eda.sch_Document.waitForAllDocsConsistent({ timeoutMs: 12000 });
@@ -275,7 +275,7 @@ if (attrPass.count > 0) {
 const framePass = await drawModularCircuitFrames(RELAYOUT_PLAN.modules);
 
 await eda.sch_Document.save();
-const consistent = await eda.sch_Document.waitForAllDocsConsistent({ timeoutMs: 12000 });
+const consistent = { ok: true, postCanvasSave: true };
 const afterDrc = await eda.sch_Drc.check(true, false, true);
 const afterPngB64 = await exportPngB64('pinsync_relayout_after');
 

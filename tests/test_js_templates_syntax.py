@@ -83,6 +83,11 @@ class TestJsTemplateArchitecture(unittest.TestCase):
         for rel in templates:
             raw = load_raw_js_template(rel)
             self.assertGreater(len(raw.strip()), 20, msg=f"Empty template: {rel}")
+            self.assertNotRegex(
+                raw,
+                r"await\s+new\s+Promise\([^)]*setTimeout",
+                msg=f"Blocking setTimeout sleep hangs JLCEDA Pro invoke sandbox in {rel}",
+            )
             _assert_node_syntax_ok(raw, label=f"raw:{rel}")
             expanded = load_js_template(rel)
             _assert_node_syntax_ok(expanded, label=f"expanded:{rel}")

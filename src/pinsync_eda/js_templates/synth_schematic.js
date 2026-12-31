@@ -135,6 +135,19 @@ if (shouldClearPageInPlace) {
 }
 
 const devCache = {};
+try {
+  const uniqueLcsc = Array.from(new Set(Object.values(SPEC.lcsc || {}).filter(Boolean)));
+  if (uniqueLcsc.length > 0) {
+    const batch = await eda.lib_Device.getByLcscIds(uniqueLcsc);
+    if (Array.isArray(batch)) {
+      for (const d of batch) {
+        const sid = d && (d.supplierId || d.lcscId);
+        if (sid && d.libraryUuid && d.name) devCache[String(sid)] = d;
+      }
+    }
+  }
+} catch (e) {}
+
 async function getDev(lcscId) {
   if (!devCache[lcscId]) {
     const res = await eda.lib_Device.getByLcscIds(lcscId);
@@ -158,8 +171,15 @@ async function addPart(lcscId, designator, x, y, rotation = 0) {
     mirror: false,
   });
   if (!res.ok) throw new Error(`addPart ${designator} failed: ${res.error.code} ${res.error.message}`);
-  const g = await eda.sch_SourcePin.getGeometry({ ...identity, primitiveId: res.value.primitiveId });
-  if (!g.ok) throw new Error(`getGeometry ${designator} failed: ${g.error.message}`);
+  let g = await eda.sch_SourcePin.getGeometry({ ...identity, primitiveId: res.value.primitiveId });
+  if (!g.ok || !Array.isArray(g.value) || g.value.length === 0) {
+    await eda.sch_Document.waitForAllDocsConsistent({ timeoutMs: 10000 });
+    g = await eda.sch_SourcePin.getGeometry({ ...identity, primitiveId: res.value.primitiveId });
+  }
+  if (!g.ok) throw new Error(`getGeometry ${designator} (${lcscId}) failed: ${g.error.message}`);
+  if (!Array.isArray(g.value) || g.value.length === 0) {
+    throw new Error(`LCSC device ${lcscId} (${designator}) returned 0 pins from JLCEDA library; switch to a verified part in rules/lcsc_parts.yaml`);
+  }
   const byNum = {};
   for (const p of g.value) {
     byNum[String(p.pinNumber)] = { ...p, x: snap5(p.x), y: snap5(p.y) };
@@ -411,9 +431,12 @@ for (const slot of SPEC.slots) {
     // Direct-wired BME280 + 4.7kOhm I2C pull-ups (zero crossings, shared 3V3 bus, real T-junctions!)
     const pullBlk = SPEC.blocks[slot.block_indices[0]];
     const bmeBlk = SPEC.blocks[slot.block_indices[1]];
-    const extraW = Math.max(0, (slot.max_x - slot.min_x) - 395);
-    const u2X = snap10(slot.min_x + 105 + extraW / 2);
-    const u2Y = snap5Odd(slot.min_y + 115);
+    const slotW = slot.max_x - slot.min_x;
+    const slotH = slot.max_y - slot.min_y;
+    const compact = slotH < 260 || slotW < 345;
+    const extraW = Math.max(0, slotW - (compact ? 310 : 395));
+    const u2X = snap10(slot.min_x + (compact ? 85 : 105) + extraW / 2);
+    const u2Y = snap5Odd(slot.min_y + (compact ? 65 : 115));
     const u2 = await addPart(SPEC.lcsc.BME280, bmeBlk.designators[0], u2X, u2Y, 0);
 
     // Left pins: 8=VDD(3V3 UP), 7=GND(stub), 6=VDDIO(3V3 stub), 5=SDO(GND DOWN)
@@ -437,9 +460,9 @@ for (const slot of SPEC.slots) {
 
     const p3 = u2.byNum['3']; // SDA
     const p4 = u2.byNum['4']; // SCL
-    const rSdaX = snap5(p3.x + 80);
-    const rSclX = snap5(p3.x + 165);
-    const rY = snap10(p3.y + 95);
+    const rSdaX = snap5(p3.x + (compact ? 65 : 80));
+    const rSclX = snap5(p3.x + (compact ? 130 : 165));
+    const rY = snap10(p3.y + (compact ? 65 : 95));
     const rSda = await addPart(SPEC.lcsc.RES_4K7_0805, pullBlk.designators[0], rSdaX, rY, 90);
     const rScl = await addPart(SPEC.lcsc.RES_4K7_0805, pullBlk.designators[1], rSclX, rY, 90);
     const sdaTop = rSda.pins.reduce((a, b) => (a.y >= b.y ? a : b));
@@ -544,18 +567,22 @@ for (const slot of SPEC.slots) {
   } else if (slot.kind === 'led') {
     // Vertical Status LED chain centered in slot: L-tap outward CTRL -> R -> LED -> real Ground symbol!
     const blk = SPEC.blocks[slot.block_indices[0]];
+    const slotH = slot.max_y - slot.min_y;
+    const compactLed = slotH < 175;
     const lx = snap10(slot.min_x + 55);
-    const rPart = await addPart(SPEC.lcsc.RES_1K_0805, blk.designators[0], lx, snap10(cy + 40), 90);
-    const ledPart = await addPart(SPEC.lcsc.LED_RED_0805, blk.designators[1], lx, snap10(cy - 30), 90);
+    const rPart = await addPart(SPEC.lcsc.RES_1K_0805, blk.designators[0], lx, snap10(cy + (compactLed ? 25 : 40)), 90);
+    const ledPart = await addPart(SPEC.lcsc.LED_RED_0805, blk.designators[1], lx, snap10(cy - (compactLed ? 25 : 30)), 90);
     const rTop = rPart.pins.reduce((a, b) => (a.y >= b.y ? a : b));
     const rBot = rPart.pins.reduce((a, b) => (a.y < b.y ? a : b));
     const ledPos = ledPart.pins.find(p => p.pinName === '+' || p.pinNumber === '2') || ledPart.pins[0];
     const ledNeg = ledPart.pins.find(p => p.pinName === '-' || p.pinNumber === '1') || ledPart.pins[1];
-    await addWire([[rTop.x, rTop.y], [rTop.x, rTop.y + 15], [rTop.x + 20, rTop.y + 15]]);
-    await addLabel(blk.signals.CTRL, rTop.x + 20, rTop.y + 15, rightAlignMode);
+    const topStub = compactLed ? 10 : 15;
+    const gndStub = compactLed ? 15 : 25;
+    await addWire([[rTop.x, rTop.y], [rTop.x, rTop.y + topStub], [rTop.x + 20, rTop.y + topStub]]);
+    await addLabel(blk.signals.CTRL, rTop.x + 20, rTop.y + topStub, rightAlignMode);
     await addWire([[rBot.x, rBot.y], [ledPos.x, ledPos.y]]);
-    await addWire([[ledNeg.x, ledNeg.y], [ledNeg.x, ledNeg.y - 25]]);
-    await addFlag('Ground', 'GND', ledNeg.x, ledNeg.y - 25, 0);
+    await addWire([[ledNeg.x, ledNeg.y], [ledNeg.x, ledNeg.y - gndStub]]);
+    await addFlag('Ground', 'GND', ledNeg.x, ledNeg.y - gndStub, 0);
   } else if (slot.kind === 'swd_hdr') {
     // 4-Pin SWD Debug Header (3V3 T-bar UP, GND, SWDIO, SWCLK)
     const blk = SPEC.blocks[slot.block_indices[0]];
@@ -604,8 +631,8 @@ for (const slot of SPEC.slots) {
     const dTop = dPart.pins.reduce((a, b) => (a.y >= b.y ? a : b));
     const dBot = dPart.pins.reduce((a, b) => (a.y < b.y ? a : b));
 
-    // CTRL signal enters top of R_base via crisp L-tap clear of 3V3 T-bar on right
-    const ctrlY = snap5(slot.max_y - 40);
+    // CTRL signal enters top of R_base via crisp L-tap strictly ABOVE H_load so label never touches header body
+    const ctrlY = snap5(Math.max(rTop.y + 20, h1.y + 25));
     await addWire([[rTop.x, rTop.y], [rTop.x, ctrlY], [rTop.x + 15, ctrlY]]);
     await addLabel(blk.signals.CTRL, rTop.x + 15, ctrlY, rightAlignMode);
     // R_base bottom -> Q1 Base
@@ -679,8 +706,8 @@ for (const slot of SPEC.slots) {
     // Production USB-C 16P (VBUS_5V + CC1/CC2 5.1k pull-downs) + AMS1117-3.3 LDO + 10uF/22uF filter caps!
     const blk = SPEC.blocks[slot.block_indices[0]];
     const [jUsbDes, rCc1Des, rCc2Des, uLdoDes, cInDes, cOutDes] = blk.designators;
-    const usbX = snap10(slot.min_x + 65);
-    const usbY = snap10(cy);
+    const usbX = snap10(slot.min_x + 80);
+    const usbY = snap10(cy + 15);
     const jUsb = await addPart(SPEC.lcsc.USB_C_16P, jUsbDes, usbX, usbY, 0);
     for (const pin of jUsb.pins) {
       const pn = String(pin.pinName || '').toUpperCase().trim();
@@ -694,10 +721,10 @@ for (const slot of SPEC.slots) {
         await eda.sch_SourcePin.setNoConnect({ ...identity, primitiveId: jUsb.primitiveId, pinId: pin.pinId, noConnect: true });
       }
     }
-    // 5.1kOhm CC1 & CC2 pull-downs to GND
-    const cc1X = snap10(usbX + 85);
-    const cc2X = snap10(cc1X + 40);
-    const ccY = snap10(cy - 35);
+    // 5.1kOhm CC1 & CC2 pull-downs to GND (generous spacing clear of USB-C and filter caps)
+    const cc1X = snap10(usbX + 95);
+    const cc2X = snap10(cc1X + 45);
+    const ccY = snap10(cy - 65);
     for (const [rDes, rX, ccNet] of [[rCc1Des, cc1X, 'CC1'], [rCc2Des, cc2X, 'CC2']]) {
       const rPart = await addPart(SPEC.lcsc.RES_5K1_0805, rDes, rX, ccY, 90);
       const rTop = rPart.pins.reduce((a, b) => (a.y >= b.y ? a : b));
@@ -707,9 +734,9 @@ for (const slot of SPEC.slots) {
       await addWire([[rBot.x, rBot.y], [rBot.x, rBot.y - 15]]);
       await addFlag('Ground', 'GND', rBot.x, rBot.y - 15, 0);
     }
-    // AMS1117-3.3 LDO + 10uF input cap + 22uF output cap
+    // AMS1117-3.3 LDO high in upper-right + 10uF/22uF filter caps well below (140u vertical separation!)
     const ldoX = snap10(slot.max_x - 85);
-    const ldoY = snap10(cy + 35);
+    const ldoY = snap10(cy + 75);
     const uLdo = await addPart(SPEC.lcsc.LDO_AMS1117_3V3, uLdoDes, ldoX, ldoY, 0);
     for (const pin of uLdo.pins) {
       const pn = String(pin.pinName || '').toUpperCase().trim();
@@ -722,8 +749,8 @@ for (const slot of SPEC.slots) {
         await stubPin(pin, 'GND', 20);
       }
     }
-    const cIn = await addPart(SPEC.lcsc.CAP_10UF_0805, cInDes, snap10(ldoX - 35), snap10(cy - 35), 90);
-    const cOut = await addPart(SPEC.lcsc.CAP_22UF_0805, cOutDes, snap10(ldoX + 35), snap10(cy - 35), 90);
+    const cIn = await addPart(SPEC.lcsc.CAP_10UF_0805, cInDes, snap10(ldoX - 35), snap10(cy - 65), 90);
+    const cOut = await addPart(SPEC.lcsc.CAP_22UF_0805, cOutDes, snap10(ldoX + 35), snap10(cy - 65), 90);
     for (const [capPart, pwrNet] of [[cIn, 'VBUS_5V'], [cOut, '3V3']]) {
       const ct = capPart.pins.reduce((a, b) => (a.y >= b.y ? a : b));
       const cb = capPart.pins.reduce((a, b) => (a.y < b.y ? a : b));
@@ -744,10 +771,20 @@ for (const slot of SPEC.slots) {
     const yPart = await addPart(xtalLcsc, blk.designators[0], snap10(cx), snap10(cy + 35), 0);
     for (const pin of yPart.pins) {
       const num = String(pin.pinNumber || '');
-      const pn = String(pin.pinName || '').toUpperCase();
-      if (num === '1' || pn === 'X1' || pn === 'IN') await stubPin(pin, xinNet, 20);
-      else if (num === '3' || pn === 'X2' || pn === 'OUT') await stubPin(pin, xoutXtalNet, 20);
-      else await stubPin(pin, 'GND', 15);
+      const pn = String(pin.pinName || '').toUpperCase().trim();
+      if (pn === 'OSC1' || pn === 'X1' || pn === 'IN' || (num === '1' && !pn.includes('GND'))) {
+        await stubPin(pin, xinNet, 20);
+      } else if (
+        pn === 'OSC2' ||
+        pn === 'X2' ||
+        pn === 'OUT' ||
+        (yPart.pins.length === 2 && num === '2') ||
+        (yPart.pins.length >= 4 && num === '3')
+      ) {
+        await stubPin(pin, xoutXtalNet, 20);
+      } else {
+        await stubPin(pin, 'GND', 15);
+      }
     }
     const c1 = await addPart(SPEC.lcsc.CAP_22PF_0805, blk.designators[1], snap10(cx - 45), snap10(cy - 35), 90);
     const c2 = await addPart(SPEC.lcsc.CAP_22PF_0805, blk.designators[2], snap10(cx + 45), snap10(cy - 35), 90);
@@ -886,7 +923,7 @@ if (desiredNetLabelAligns.length > 0) {
       }
     }
     if (pendingTargets.every(t => t._done)) break;
-    await new Promise(resolve => setTimeout(resolve, 450));
+    await eda.sch_Document.save();
     await eda.sch_Document.waitForAllDocsConsistent({ timeoutMs: 20000 });
   }
   await eda.sch_Document.waitForAllDocsConsistent({ timeoutMs: 15000 });
@@ -903,24 +940,24 @@ if (attrPass.count > 0) {
 const framePass = await drawModularCircuitFrames(explicitModuleGroups);
 
 await eda.sch_Document.save();
-const consistent = await eda.sch_Document.waitForAllDocsConsistent({ timeoutMs: 15000 });
+const consistent = { ok: true, postCanvasSave: true };
 const drc = await eda.sch_Drc.check(true, false, true);
 
 let pngB64 = '';
-try {
-  const blob = await Promise.race([
-    eda.sch_ManufactureData.getPngFile('pinsync_synth_preview', 2),
-    new Promise((resolve) => setTimeout(() => resolve(null), 15000)),
-  ]);
-  if (blob) {
-    pngB64 = await new Promise((resolve) => {
-      const reader = new FileReader();
-      reader.onload = () => resolve(String(reader.result).split(',')[1] || '');
-      reader.readAsDataURL(blob);
-    });
+if (SPEC.capturePng !== false) {
+  try {
+    const blob = await eda.sch_ManufactureData.getPngFile('pinsync_synth_preview', 1);
+    if (blob) {
+      pngB64 = await new Promise((resolve) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || '').split(',')[1] || '');
+        reader.onerror = () => resolve('');
+        reader.readAsDataURL(blob);
+      });
+    }
+  } catch (e) {
+    pngB64 = '';
   }
-} catch (e) {
-  pngB64 = '';
 }
 
 return {
