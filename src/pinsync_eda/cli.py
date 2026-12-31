@@ -25,6 +25,7 @@ from pinsync_eda.layout_audit import audit_live_schematic
 from pinsync_eda.linter import lint_hardware_ir
 from pinsync_eda.llm_client import ProviderConfig
 from pinsync_eda.mcp_server import serve_stdio
+from pinsync_eda.sch_diff import diff_schematics
 from pinsync_eda.synth_sch import synthesize_schematic_from_firmware
 from pinsync_eda.tidy_sch import tidy_live_schematic
 
@@ -194,10 +195,14 @@ def cmd_lint(args: argparse.Namespace) -> int:
 
 def cmd_diff(args: argparse.Namespace) -> int:
     ir = _load_or_extract_ir(args.source, args.live, args.session, args.project)
+    defines = getattr(args, "define", None)
+    pio_env = getattr(args, "pio_env", None)
     result = diff_schematic_and_firmware(
         ir,
         args.firmware,
         report_unmapped_schematic=args.report_unmapped,
+        defines=defines,
+        pio_env=pio_env,
     )
     applied_fixes: list[dict[str, str]] = []
     if args.fix and not result.passed:
@@ -206,6 +211,8 @@ def cmd_diff(args: argparse.Namespace) -> int:
             ir,
             args.firmware,
             report_unmapped_schematic=args.report_unmapped,
+            defines=defines,
+            pio_env=pio_env,
         )
 
     if args.format == "markdown":
@@ -305,6 +312,41 @@ def cmd_audit_layout(args: argparse.Namespace) -> int:
     return 0 if report.passed else 2
 
 
+def cmd_sch_diff(args: argparse.Namespace) -> int:
+    before_ir = _load_or_extract_ir(args.before, False, None, None, None)
+    after_ir = _load_or_extract_ir(
+        args.after,
+        args.after_live,
+        args.session,
+        args.project,
+        args.page,
+    )
+    report = diff_schematics(
+        before_ir,
+        after_ir,
+        mcu=args.mcu,
+        wifi_enabled=args.wifi,
+        octal_psram=args.octal_psram,
+        strict_power=args.strict_power,
+        firmware_path=args.firmware,
+        defines=args.define,
+        pio_env=args.pio_env,
+    )
+    rendered = (
+        report.to_markdown()
+        if args.format == "markdown"
+        else json.dumps(report.to_dict(), ensure_ascii=False, indent=2) + "\n"
+    )
+    if args.out:
+        out_path = Path(args.out)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(rendered, encoding="utf-8")
+    print(rendered, end="")
+    if args.fail_on_regression and report.has_regressions:
+        return 2
+    return 0
+
+
 def cmd_mcp(_args: argparse.Namespace) -> int:
     return serve_stdio()
 
@@ -351,6 +393,8 @@ def build_parser() -> argparse.ArgumentParser:
     diff.add_argument("--session", help="Optional explicit JLCEDA Pro sessionId for --live")
     diff.add_argument("--project", help="Optional project name/title filter when multiple JLCEDA windows are open")
     diff.add_argument("--firmware", "-f", required=True, help="Path to firmware file or directory (.ino/.h/.c/.cpp)")
+    diff.add_argument("--define", "-D", action="append", default=[], help="Preprocessor macro definition KEY or KEY=VAL (repeatable)")
+    diff.add_argument("--pio-env", help="Optional PlatformIO [env:<name>] for auto-reading platformio.ini build_flags")
     diff.add_argument("--fix", action="store_true", help="Automatically patch mismatched firmware pins and re-verify")
     diff.add_argument("--report-unmapped", action="store_true", help="Also list schematic pins not referenced in firmware")
     diff.add_argument("--format", choices=("json", "markdown"), default="markdown")
@@ -412,6 +456,25 @@ def build_parser() -> argparse.ArgumentParser:
     audit.add_argument("--format", choices=("json", "markdown"), default="markdown")
     audit.add_argument("--out", "-o", help="Optional report output path")
     audit.set_defaults(func=cmd_audit_layout)
+
+    sdiff = sub.add_parser("sch-diff", help="Semantic schematic revision diff (BOM, pin rewires, ERC delta, firmware blast-radius)")
+    sdiff.add_argument("--before", required=True, help="Baseline schematic (.eprj3, .net, or Hardware IR .json)")
+    sdiff.add_argument("--after", help="Updated schematic (.eprj3, .net, or Hardware IR .json)")
+    sdiff.add_argument("--after-live", action="store_true", help="Use currently open live JLCEDA Pro schematic as --after")
+    sdiff.add_argument("--session", help="Optional explicit JLCEDA Pro sessionId for --after-live")
+    sdiff.add_argument("--project", help="Optional project name/title filter for --after-live")
+    sdiff.add_argument("--page", help="Optional schematic page name for --after-live")
+    sdiff.add_argument("--firmware", "-f", help="Optional firmware path to calculate newly broken/fixed source lines")
+    sdiff.add_argument("--define", "-D", action="append", default=[], help="Preprocessor macro definition KEY or KEY=VAL (repeatable)")
+    sdiff.add_argument("--pio-env", help="Optional PlatformIO [env:<name>] for build_flags")
+    sdiff.add_argument("--mcu", help="Optional MCU ruleset override")
+    sdiff.add_argument("--wifi", action="store_true", help="Treat Wi-Fi/BLE as active during ERC risk delta")
+    sdiff.add_argument("--octal-psram", action="store_true", help="Treat ESP32-S3 Octal PSRAM pins as reserved")
+    sdiff.add_argument("--strict-power", action="store_true", help="Include MCU decoupling check in ERC risk delta")
+    sdiff.add_argument("--fail-on-regression", action="store_true", help="Exit with code 2 if new ERC errors or broken firmware pins are introduced")
+    sdiff.add_argument("--format", choices=("json", "markdown"), default="markdown")
+    sdiff.add_argument("--out", "-o", help="Optional report output path")
+    sdiff.set_defaults(func=cmd_sch_diff)
 
     mcp = sub.add_parser("mcp", help="Run PinSync-EDA as a native stdio MCP (Model Context Protocol) server")
     mcp.set_defaults(func=cmd_mcp)

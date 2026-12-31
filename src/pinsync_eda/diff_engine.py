@@ -157,9 +157,11 @@ def diff_schematic_and_firmware(
     firmware_path: str | Path,
     *,
     report_unmapped_schematic: bool = False,
+    defines: dict[str, str] | list[str] | None = None,
+    pio_env: str | None = None,
 ) -> DiffResult:
-    """Compare schematic HardwareIR against firmware pin bindings."""
-    fw_bindings = parse_firmware_path(firmware_path)
+    """Compare schematic HardwareIR against firmware pin bindings (preprocessor-aware)."""
+    fw_bindings = parse_firmware_path(firmware_path, defines=defines, pio_env=pio_env)
     sch_by_sig = _extract_schematic_gpio_map(ir)
     sch_gpio_to_sig = {gpio: (sig, net) for sig, (net, gpio) in sch_by_sig.items()}
 

@@ -59,11 +59,15 @@ pinsync lint --source tmp/ir.json --wifi --strict-power --format markdown
 ```
 Supports **ESP32 / ESP32-S3 (`--octal-psram`) / ESP32-C3 / STM32F103C8T6 (AF + 5V-tolerant `FT` matrix) / RP2040**. Inspect every `ERROR`/`WARNING` finding and the dynamically computed `available_safe_gpios` pool.
 
-### Step 4: Bidirectional Schematic <-> Firmware Diff (G3)
+### Step 4: Bidirectional Schematic <-> Firmware Diff & Schematic Revision Diff (G3)
 ```bash
-pinsync diff --source tmp/ir.json --firmware <path/to/firmware> --format markdown
+# Diff schematic vs firmware (supports #ifdef via -D, macro chains, enum, and platformio.ini build_flags):
+pinsync diff --source tmp/ir.json --firmware <path/to/firmware> -D BOARD_V2 --format markdown
+
+# Semantic schematic revision diff (BOM/LCSC delta, pin rewires, ERC risk regressions, firmware blast-radius):
+pinsync sch-diff --before rev1.eprj3 --after rev2.eprj3 --firmware <path/to/firmware> --fail-on-regression
 ```
-Review `PIN_SWAP` and `PIN_MISMATCH` rows with exact file and line numbers.
+Review `PIN_SWAP`, `PIN_MISMATCH`, and newly broken firmware lines with exact file and line numbers.
 
 ### Step 5: Closed-Loop Self-Healing, ECO Writeback & Compile Verification (G4 + G5)
 ```bash
@@ -101,7 +105,7 @@ pinsync audit-layout --project <project-name> --format markdown
 Both `synth-sch --apply-live` and `tidy` automatically enforce the 10-rule electrical + geometry quality gate and run up to 2 **PMARS Refine** auto-heal passes (dynamically tightening margins/gaps and re-verifying) before reporting `converged: true`.
 
 ### Step 8: Native Zero-Dependency Stdio MCP Server (`pinsync mcp`)
-Expose all 9 PinSync-EDA tools (`pinsync_doctor`, `pinsync_extract`, `pinsync_lint`, `pinsync_diff`, `pinsync_gen_bsp`, `pinsync_agent_fix`, `pinsync_synth_sch`, `pinsync_tidy`, `pinsync_audit_layout`) directly to any MCP-compatible host (Antigravity, Claude Code, Codex, Cursor, Trae) via:
+Expose all 10 PinSync-EDA tools (`pinsync_doctor`, `pinsync_extract`, `pinsync_lint`, `pinsync_diff`, `pinsync_sch_diff`, `pinsync_gen_bsp`, `pinsync_agent_fix`, `pinsync_synth_sch`, `pinsync_tidy`, `pinsync_audit_layout`) directly to any MCP-compatible host (Antigravity, Claude Code, Codex, Cursor, Trae) via:
 ```bash
 pinsync mcp
 ```

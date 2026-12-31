@@ -30,6 +30,7 @@ from pinsync_eda.extractors.lceda_cli import _run_cli, detect_eda_binary
 from pinsync_eda.ir import HardwareIR
 from pinsync_eda.layout_audit import audit_live_schematic
 from pinsync_eda.linter import lint_hardware_ir
+from pinsync_eda.sch_diff import diff_schematics
 from pinsync_eda.synth_sch import synthesize_schematic_from_firmware
 from pinsync_eda.tidy_sch import tidy_live_schematic
 
@@ -90,6 +91,10 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                 "session": {"type": "string"},
                 "project": {"type": "string"},
                 "firmware": {"type": "string", "description": "Path to firmware file or directory"},
+                "defines": {
+                    "description": "Optional preprocessor macro definitions (object {KEY: VAL} or list of 'KEY=VAL' strings)",
+                },
+                "pio_env": {"type": "string", "description": "Optional PlatformIO [env:<name>] for build_flags"},
                 "fix": {"type": "boolean", "description": "Automatically patch mismatched firmware pins and re-verify"},
                 "report_unmapped": {"type": "boolean"},
             },
@@ -141,6 +146,10 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
             "type": "object",
             "properties": {
                 "firmware": {"type": "string", "description": "Path to firmware file or directory"},
+                "defines": {
+                    "description": "Optional preprocessor macro definitions (object {KEY: VAL} or list of 'KEY=VAL' strings)",
+                },
+                "pio_env": {"type": "string", "description": "Optional PlatformIO [env:<name>] for build_flags"},
                 "out": {"type": "string", "description": "Output directory for IR, builder JS, and report"},
                 "name": {"type": "string", "description": "Optional project name"},
                 "mcu": {"type": "string", "description": "Optional MCU override (esp32-wroom-32, stm32f103c8t6, rp2040)"},
@@ -171,7 +180,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
     },
     {
         "name": "pinsync_audit_layout",
-        "description": "Read-only schematic geometry & visual quality gate: audits a live JLCEDA Pro schematic for inter-module frame overlap/tight gutters, A4 border/title-block breaches, NetLabel-on-body collisions, and DRC violations.",
+        "description": "Read-only 10-rule schematic geometry & visual quality gate: audits a live JLCEDA Pro schematic for inter-module frame overlap/tight gutters, A4 border/title-block breaches, NetLabel/attribute/wire collisions, frame escapes, and DRC violations.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -179,6 +188,29 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                 "project": {"type": "string"},
                 "page": {"type": "string"},
             },
+        },
+    },
+    {
+        "name": "pinsync_sch_diff",
+        "description": "Semantic schematic revision diff: compares two schematic versions (.eprj3, .net, Hardware IR .json, or live JLCEDA Pro) stripping UUID/coordinate noise to report BOM/LCSC changes, exact pin rewires, semantic ERC risk regressions, and optional firmware blast-radius impact.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "before": {"type": "string", "description": "Path to baseline .eprj3, .net, or IR .json"},
+                "after": {"type": "string", "description": "Path to updated .eprj3, .net, or IR .json"},
+                "after_live": {"type": "boolean", "description": "Compare against currently open live JLCEDA Pro schematic"},
+                "session": {"type": "string"},
+                "project": {"type": "string"},
+                "page": {"type": "string"},
+                "firmware": {"type": "string", "description": "Optional firmware path to pinpoint newly broken/fixed source lines"},
+                "defines": {"description": "Optional preprocessor macro definitions (dict or list of KEY=VAL)"},
+                "pio_env": {"type": "string"},
+                "mcu": {"type": "string"},
+                "wifi": {"type": "boolean"},
+                "octal_psram": {"type": "boolean"},
+                "strict_power": {"type": "boolean"},
+            },
+            "required": ["before"],
         },
     },
 ]
@@ -274,10 +306,14 @@ def dispatch_tool(name: str, arguments: dict[str, Any] | None = None) -> dict[st
         if not fw:
             raise ValueError("'firmware' is required.")
         ir = _load_ir(args)
+        defines = args.get("defines")
+        pio_env = args.get("pio_env")
         result = diff_schematic_and_firmware(
             ir,
             fw,
             report_unmapped_schematic=bool(args.get("report_unmapped", False)),
+            defines=defines,
+            pio_env=pio_env,
         )
         applied_fixes: list[dict[str, str]] = []
         if args.get("fix") and not result.passed:
@@ -286,6 +322,8 @@ def dispatch_tool(name: str, arguments: dict[str, Any] | None = None) -> dict[st
                 ir,
                 fw,
                 report_unmapped_schematic=bool(args.get("report_unmapped", False)),
+                defines=defines,
+                pio_env=pio_env,
             )
         payload = result.to_dict()
         if applied_fixes:
@@ -360,6 +398,33 @@ def dispatch_tool(name: str, arguments: dict[str, Any] | None = None) -> dict[st
             session_id=args.get("session"),
             project_hint=args.get("project"),
             page_name=args.get("page"),
+        )
+        return report.to_dict()
+
+    if name == "pinsync_sch_diff":
+        before_src = args.get("before")
+        if not before_src:
+            raise ValueError("'before' is required.")
+        before_ir = _load_ir({"source": before_src, "live": False})
+        after_ir = _load_ir(
+            {
+                "source": args.get("after"),
+                "live": bool(args.get("after_live", False)),
+                "session": args.get("session"),
+                "project": args.get("project"),
+                "page": args.get("page"),
+            }
+        )
+        report = diff_schematics(
+            before_ir,
+            after_ir,
+            mcu=args.get("mcu"),
+            wifi_enabled=bool(args.get("wifi", False)),
+            octal_psram=bool(args.get("octal_psram", False)),
+            strict_power=bool(args.get("strict_power", False)),
+            firmware_path=args.get("firmware"),
+            defines=args.get("defines"),
+            pio_env=args.get("pio_env"),
         )
         return report.to_dict()
 

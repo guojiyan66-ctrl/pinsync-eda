@@ -5,7 +5,7 @@
 > 参赛话题：`#嘉立创EDA AI生态热身赛`  
 > 参赛赛道：AI Agent 赛道（对应官方选题 #11：嵌入式开发 AI 助手）  
 > 目标版本：嘉立创 EDA 专业版（JLCEDA Pro）v4.1.118+（已全链路实测 v4.1.148）  
-> 回归测试：**50/50 单元测试通过** · **零第三方必需依赖** · **原生 stdio MCP Server（9 个工具）** · **5 大厂商模型 5/5 实测通过**
+> 回归测试：**55/55 单元测试通过** · **零第三方必需依赖** · **原生 stdio MCP Server（10 个工具）** · **5 大厂商模型 5/5 实测通过**
 
 ---
 
@@ -138,19 +138,20 @@ PinSync-EDA 内置零第三方依赖的 stdio JSON-RPC 2.0 MCP Server（同时�
 }
 ```
 
-暴露的 **9 个标准 MCP 工具**：
+暴露的 **10 个标准 MCP 工具**：
 
 | MCP 工具名 | 核心能力 |
 |---|---|
 | `pinsync_doctor` | 探测本机 `lceda-pro` CLI 桥接、运行中会话窗口与 `arduino-cli` 工具链 |
 | `pinsync_extract` | 离线 `.eprj3`/`.esch2`/`.net` 或在线 JLCEDA 多页（`--page`）拓扑提取 |
-| `pinsync_lint` | ESP32 / STM32F103 / RP2040 确定性引脚与电气规则体检 |
-| `pinsync_diff` | 原理图 ↔ 嵌入式固件双向引脚 Diff 与 `--fix` 自动修复 |
+| `pinsync_lint` | 5-MCU 引脚、STM32 AF 复用矩阵与跨电压域语义 ERC 体检 |
+| `pinsync_diff` | 原理图 ↔ 嵌入式固件（支持 `#ifdef`/宏嵌套/`enum`/`platformio.ini`）双向 Diff 与 `--fix` |
+| `pinsync_sch_diff` | 原理图改版语义 Diff（剥离 UUID/坐标噪声，输出 BOM/改线/ERC 增量/固件波及行号） |
 | `pinsync_gen_bsp` | 自动生成 `board_pins.h` + 上电自检固件并可选真编译验证 |
 | `pinsync_agent_fix` | AI 闭环自愈规划、确定性安全护栏与真机 Source API ECO 写回 |
 | `pinsync_synth_sch` | 三 MCU 码生图（固件 → 0-DRC 动态两行 A4 规范原理图） |
-| `pinsync_tidy` | 存量原理图原地美化或 `--relayout` 全画布重排（含电气等价证明） |
-| `pinsync_audit_layout` | 只读几何与视觉质检门禁（框间距、A4 边界、标题栏、碰撞与 DRC） |
+| `pinsync_tidy` | 存量原理图原地美化或 `--relayout` 全画布重排（含电气等价证明 + PMARS Refine 自愈） |
+| `pinsync_audit_layout` | 只读 10 项几何与视觉质检门禁（框间距、A4 边界、标题栏、碰撞、越界与 DRC） |
 
 ---
 
@@ -216,8 +217,11 @@ pinsync extract --live --project 555 --page P1 --out tmp/live_ir.json
 # 2. 执行 MCU 硬件约束静态体检（示例：检测 Case 3 的 4 类 ESP32 硬件陷阱）
 pinsync lint --source examples/case3_esp32_traps/project.eprj3 --wifi --format markdown
 
-# 3. 原理图与嵌入式固件双向一致性校验（支持 --fix 自动修复固件引脚）
+# 3. 原理图与嵌入式固件双向一致性校验（支持 -D 条件宏、PlatformIO build_flags 与 --fix 自动修复）
 pinsync diff --source examples/case1_lx_player_esp32/project.eprj3 --firmware examples/case2_pin_mismatch/firmware
+
+# 3b. 原理图改版语义 Diff（对比两版 .eprj3/.net/IR 或 --after-live，输出 BOM/改线/ERC 增量/固件波及行号）
+pinsync sch-diff --before rev1.eprj3 --after rev2.eprj3 --firmware ./firmware --fail-on-regression
 
 # 4. 生成 BSP 与上电自检固件并自动调用真实编译器（arduino-cli）验证
 pinsync gen-bsp --source examples/case1_lx_player_esp32/project.eprj3 --out tmp/case1_bsp --verify
@@ -240,7 +244,7 @@ pinsync audit-layout --project PinSync_Relayout_Demo --format markdown
 # 9. 启动原生零依赖 stdio MCP Server
 pinsync mcp
 
-# 10. 运行单元测试（50/50）与多厂商大模型统一评测矩阵（输出 benchmarks/RESULTS.md）
+# 10. 运行单元测试（55/55）与多厂商大模型统一评测矩阵（输出 benchmarks/RESULTS.md）
 python -m unittest discover -s tests -v
 python benchmarks/run_matrix.py --deterministic --verify-compile
 ```
@@ -251,13 +255,13 @@ python benchmarks/run_matrix.py --deterministic --verify-compile
 
 ```text
 pinsync-eda/
-├── src/pinsync_eda/       # 核心引擎：双通道提取(.esch2 几何求解)、5-MCU/AF/电压域体检、固件 Diff、BSP 生成、AI ECO、码生图、重排、10 项几何门禁+Refine 与 MCP Server
+├── src/pinsync_eda/       # 核心引擎：双通道提取(.esch2 几何求解)、5-MCU/AF/电压域体检、预处理器级固件 Diff、改版语义 Diff(sch-diff)、BSP、AI ECO、码生图、重排、10 项几何门禁+Refine 与 10 工具 MCP Server
 ├── rules/                 # 声明式 MCU 规则库（ESP32 / ESP32-S3 / ESP32-C3 / STM32F103 AF+FT / RP2040）与防遮挡绘图规范（drafting_standards.yaml）
 ├── skills/pinsync-eda/    # 通用 Agent Skill（SKILL.md，适配 Antigravity / Claude Code / Codex / Trae）
 ├── examples/              # 8 个可运行案例（含 555 呼吸灯、正常/错配/陷阱/跨芯片/残缺工程、ESP32 气象站与 STM32 控制器）
 ├── benchmarks/            # 多模型统一评测脚本与 5 大厂商实测日志/报告（benchmarks/RESULTS.md）
 ├── docs/images/           # JLCEDA Pro v4.1.148 真机实测导出高清成果图
-├── tests/                 # 50 项单元测试与回归测试（含 AF/电压域 ERC 与 10 项几何门禁/Refine 用例）
+├── tests/                 # 55 项单元测试与回归测试（含 AF/电压域 ERC、预处理器解析、sch-diff 与 10 项几何门禁/Refine）
 ├── ACCEPTANCE.md          # 立项目标验收表与验证命令
 └── README.md
 ```
