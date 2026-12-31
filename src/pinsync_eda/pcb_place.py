@@ -346,7 +346,8 @@ def plan_pcb_room_placement(
     seen_in_rooms: set[str] = set()
     clean_rooms: list[dict[str, Any]] = []
     for r in rooms:
-        members = [d for d in r.get("components", []) if d in comp_map and d not in seen_in_rooms]
+        raw_members = r.get("components") or r.get("designators") or []
+        members = [d for d in raw_members if d in comp_map and d not in seen_in_rooms]
         if members:
             seen_in_rooms.update(members)
             clean_rooms.append({"room": str(r.get("room", "Room")), "components": members})
@@ -597,6 +598,31 @@ def place_pcb_components(
                 schematic_ir = extract_live_session(session_id=target_session, timeout_s=timeout_s)
             except Exception:
                 schematic_ir = None
+        if import_changes:
+            # Import schematic changes BEFORE extracting PCB snapshot so all new footprints are planned in pass 1
+            pre_import_js = render_js_template(
+                "pcb_place.js",
+                json_vars={"PLAN_JSON": {"pcbName": pcb_name or "", "importChanges": True, "placements": []}},
+            )
+            with tempfile.NamedTemporaryFile("w", suffix=".js", delete=False, encoding="utf-8") as tf:
+                tf.write(pre_import_js)
+                pre_tmp = Path(tf.name)
+            try:
+                _run_cli(
+                    binary,
+                    [
+                        "invoke",
+                        "--session",
+                        target_session,
+                        "--code-file",
+                        str(pre_tmp).replace("\\", "/"),
+                        "--timeout",
+                        str(timeout_s * 1000),
+                    ],
+                    timeout=timeout_s + 15,
+                )
+            finally:
+                pre_tmp.unlink(missing_ok=True)
         snapshot = _extract_live_pcb_snapshot(
             binary,
             target_session,
@@ -617,7 +643,7 @@ def place_pcb_components(
     )
     report.before_audit = before_audit_rep.to_dict()
 
-    script_text = generate_pcb_place_script(report, import_changes=import_changes)
+    script_text = generate_pcb_place_script(report, import_changes=(import_changes and not apply_live))
     if out_dir:
         out_root = Path(out_dir)
         out_root.mkdir(parents=True, exist_ok=True)

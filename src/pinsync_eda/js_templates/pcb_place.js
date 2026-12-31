@@ -16,6 +16,13 @@ if (PLAN.pcbName) {
     pcbs.find(p => String(p.name || '').trim().toLowerCase() === needle) ||
     pcbs.find(p => String(p.name || '').trim().toLowerCase().includes(needle)) ||
     pcbs[0];
+} else if (pcbs.length > 1) {
+  try {
+    const boards = (await eda.dmt_Board.getAllBoardsInfo()) || [];
+    const primaryPcbUuid = boards[0] && boards[0].pcb ? boards[0].pcb.uuid : '';
+    const byBoard = primaryPcbUuid ? pcbs.find(p => p.uuid === primaryPcbUuid) : null;
+    if (byBoard) chosenPcb = byBoard;
+  } catch (e) {}
 }
 
 const tabId = await eda.dmt_EditorControl.openDocument(chosenPcb.uuid);

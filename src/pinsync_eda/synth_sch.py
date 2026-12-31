@@ -1180,7 +1180,7 @@ def plan_layout_slots(blocks: list[SynthBlock], *, mcu: str = "esp32-wroom-32") 
     gutter = 20
     row0_y0, row0_y1 = 470, 790
     row1_y0, row1_y1 = 205, 425
-    row2_y0, row2_y1 = 25, 155
+    row2_y0, row2_y1 = 30, 170
 
     mcu_label = "ESP32 主控核心" if mcu.lower().startswith("esp32") else f"{mcu.upper()} 主控核心"
 
@@ -1532,9 +1532,39 @@ def plan_layout_slots(blocks: list[SynthBlock], *, mcu: str = "esp32-wroom-32") 
             row2_items.append(it)
 
     packed_top = _pack_row(top_items, x0=canvas_x0, x1=canvas_x1, y0=row0_y0, y1=row0_y1, row_idx=0, gutter=gutter)
-    packed_bot = _pack_row(row1_items, x0=canvas_x0, x1=canvas_x1, y0=row1_y0, y1=row1_y1, row_idx=1, gutter=gutter)
-    packed_bot = _snap_bottom_to_top_grid(packed_top, packed_bot, gutter=gutter)
-    overflow_x1 = 230 if len(row2_items) == 1 else 440
+    # RP2040_C2040 QFN-56 symbol spans 400u vertically (top/bottom pins): extend its mcu_core slot
+    # to Y=345..805 so all 57 pins stay strictly inside A4 (Y<=815) & keep Row 1 clear to its left.
+    row1_x1 = canvas_x1
+    if mcu.lower().startswith("rp2040"):
+        mcu_slot = next((s for s in packed_top if s.kind == "mcu_core"), None)
+        if mcu_slot is not None:
+            mcu_slot.min_y = 345
+            mcu_slot.max_y = 805
+            row1_x1 = min(canvas_x1, mcu_slot.min_x - gutter)
+            # Re-split bot_all against narrowed row1_x1 so Row 1 never overlaps tall RP2040 mcu_core
+            row1_items = []
+            row2_items = []
+            used_w = 0
+            for it in bot_all:
+                add_w = it.min_width + (gutter if row1_items else 0)
+                if used_w + add_w <= (row1_x1 - canvas_x0) and len(row1_items) < 4:
+                    row1_items.append(it)
+                    used_w += add_w
+                else:
+                    row2_items.append(it)
+
+    packed_bot = _pack_row(row1_items, x0=canvas_x0, x1=row1_x1, y0=row1_y0, y1=row1_y1, row_idx=1, gutter=gutter)
+    if row1_x1 == canvas_x1:
+        packed_bot = _snap_bottom_to_top_grid(packed_top, packed_bot, gutter=gutter)
+    overflow_x1 = 230 if len(row2_items) == 1 else 425
+    # Guarantee Row 2 overflow items NEVER spill past X=445 into the A4 bottom-right title block (X>=460)
+    if row2_items:
+        avail_r2 = (overflow_x1 - canvas_x0) - gutter * (len(row2_items) - 1)
+        tot_r2 = sum(it.min_width for it in row2_items)
+        if tot_r2 > avail_r2 and tot_r2 > 0:
+            scale = avail_r2 / tot_r2
+            for it in row2_items:
+                it.min_width = max(105, _snap5_int(it.min_width * scale))
     packed_overflow = _pack_row(row2_items, x0=canvas_x0, x1=overflow_x1, y0=row2_y0, y1=row2_y1, row_idx=2, gutter=gutter)
 
     return packed_top + packed_bot + packed_overflow
@@ -1910,7 +1940,7 @@ def synthesize_schematic_from_firmware(
                 with tempfile.TemporaryDirectory() as png_tmp:
                     png_js = Path(png_tmp) / "capture_png.js"
                     png_js.write_text(
-                        "const blob = await eda.sch_ManufactureData.getPngFile('pinsync_synth_preview', 1);\n"
+                        "const blob = await eda.sch_ManufactureData.getPngFile('pinsync_synth_preview');\n"
                         "if (!blob) return { pngB64: '' };\n"
                         "const pngB64 = await new Promise((resolve) => {\n"
                         "  const reader = new FileReader();\n"

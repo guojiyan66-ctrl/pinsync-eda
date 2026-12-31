@@ -23,6 +23,13 @@ if (TARGET_PCB) {
   if (!chosenPcb) {
     throw new Error(`PCB '${TARGET_PCB}' not found. Available PCBs: ${pcbs.map(p => p.name).join(', ')}`);
   }
+} else if (pcbs.length > 1) {
+  try {
+    const boards = (await eda.dmt_Board.getAllBoardsInfo()) || [];
+    const primaryPcbUuid = boards[0] && boards[0].pcb ? boards[0].pcb.uuid : '';
+    const byBoard = primaryPcbUuid ? pcbs.find(p => p.uuid === primaryPcbUuid) : null;
+    if (byBoard) chosenPcb = byBoard;
+  } catch (e) {}
 }
 
 let needOpen = Boolean(TARGET_PCB);

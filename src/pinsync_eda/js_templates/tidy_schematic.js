@@ -80,14 +80,12 @@ function rectIntersects(a, b) {
 
 async function exportPngB64(name) {
   try {
-    const blob = await Promise.race([
-      eda.sch_ManufactureData.getPngFile(name, 1),
-      new Promise((resolve) => setTimeout(() => resolve(null), 20000)),
-    ]);
+    const blob = await eda.sch_ManufactureData.getPngFile(name);
     if (!blob) return '';
     return await new Promise((resolve) => {
       const reader = new FileReader();
-      reader.onload = () => resolve(String(reader.result).split(',')[1] || '');
+      reader.onload = () => resolve(String(reader.result || '').split(',')[1] || '');
+      reader.onerror = () => resolve('');
       reader.readAsDataURL(blob);
     });
   } catch (e) {
@@ -823,9 +821,12 @@ const consistent = { ok: true, postCanvasSave: true };
 const afterDrc = await eda.sch_Drc.check(true, false, true);
 const beforeDrcList = Array.isArray(beforeDrc) ? beforeDrc : [];
 const afterDrcList = Array.isArray(afterDrc) ? afterDrc : [];
-const beforeDrcErrors = beforeDrcList.filter(item => String((item && item.type) || 'error').toLowerCase() !== 'warn');
-const afterDrcErrors = afterDrcList.filter(item => String((item && item.type) || 'error').toLowerCase() !== 'warn');
-const afterDrcWarnings = afterDrcList.filter(item => String((item && item.type) || '').toLowerCase() === 'warn');
+const isNonElectricalDrcWarn = (item) =>
+  String((item && item.type) || '').toLowerCase() === 'warn' &&
+  /^(ATTRMATCHCODE|COMPONENTNOTFOUND|LCSC)/i.test(String((item && item.rule) || ''));
+const beforeDrcErrors = beforeDrcList.filter(item => !isNonElectricalDrcWarn(item));
+const afterDrcErrors = afterDrcList.filter(item => !isNonElectricalDrcWarn(item));
+const afterDrcWarnings = afterDrcList.filter(isNonElectricalDrcWarn);
 const afterPngB64 = await exportPngB64('pinsync_tidy_after');
 
 return {

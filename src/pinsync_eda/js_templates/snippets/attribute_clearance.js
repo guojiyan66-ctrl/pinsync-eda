@@ -372,6 +372,25 @@ async function repositionCollidingComponentAttributes(moduleGroups = null, extra
         break;
       }
     }
+    // If a verbose LCSC part Name (>=14 chars) cannot fit inside a compact moduleBox, hide its
+    // displayed Name value (preserving Designator & BOM binding) rather than overflowing the frame.
+    if (!chosen && moduleBox && attr.key === 'Name' && text.length >= 14) {
+      const hid = await eda.sch_SourcePrimitiveComponent.updateAttribute({
+        ...identity,
+        primitiveId: attr.parentId,
+        key: attr.key,
+        valueVisible: false,
+      });
+      if (hid && hid.ok) {
+        moved.push({
+          designator: part.designator,
+          key: attr.key,
+          text,
+          action: 'hidden_overflow_name',
+        });
+        continue;
+      }
+    }
     // Fallback without moduleBox strict check only if no candidate fits inside moduleBox at all
     if (!chosen && moduleBox) {
       for (const cand of candidates) {

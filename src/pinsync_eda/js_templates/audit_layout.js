@@ -424,8 +424,11 @@ for (const ps of pinShafts) {
 
 const drc = await eda.sch_Drc.check(true, false, true);
 const drcList = Array.isArray(drc) ? drc : [];
-const drcErrors = drcList.filter(item => String((item && item.type) || 'error').toLowerCase() !== 'warn');
-const drcWarnings = drcList.filter(item => String((item && item.type) || '').toLowerCase() === 'warn');
+const isNonElectricalDrcWarn = (item) =>
+  String((item && item.type) || '').toLowerCase() === 'warn' &&
+  /^(ATTRMATCHCODE|COMPONENTNOTFOUND|LCSC)/i.test(String((item && item.rule) || ''));
+const drcErrors = drcList.filter(item => !isNonElectricalDrcWarn(item));
+const drcWarnings = drcList.filter(isNonElectricalDrcWarn);
 return {
   ok: true,
   projectName: projInfo.friendlyName || projInfo.name || '',

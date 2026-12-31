@@ -49,13 +49,33 @@ if ((!schs || schs.length === 0) && (!boards || boards.length === 0)) {
   const boardName = await eda.dmt_Board.createBoard();
   if (!boardName) throw new Error('createBoard failed');
   await eda.dmt_Project.waitForReady(projectUuid, 60000);
+  boards = (await eda.dmt_Board.getAllBoardsInfo()) || [];
   schs = (await eda.dmt_Schematic.getAllSchematicsInfo()) || [];
 } else if ((!schs || schs.length === 0) && boards && boards.length > 0) {
   await eda.dmt_Schematic.createSchematic(boards[0].name);
   await eda.dmt_Project.waitForReady(projectUuid, 60000);
+  boards = (await eda.dmt_Board.getAllBoardsInfo()) || [];
+  schs = (await eda.dmt_Schematic.getAllSchematicsInfo()) || [];
+}
+if (SPEC.createNewProject && boards && boards.length > 1) {
+  for (const extraBoard of boards.slice(1)) {
+    if (extraBoard && extraBoard.name) {
+      await eda.dmt_Board.deleteBoard(extraBoard.name);
+    }
+  }
+  await eda.dmt_Project.waitForReady(projectUuid, 60000);
   schs = (await eda.dmt_Schematic.getAllSchematicsInfo()) || [];
 }
 if (!schs || schs.length === 0) throw new Error('No schematic found after project initialization');
+const primarySch = schs[0];
+const dupNamedSchs = schs.slice(1).filter(s => s && s.name === primarySch.name && s.uuid !== primarySch.uuid);
+if (dupNamedSchs.length > 0) {
+  for (const ds of dupNamedSchs) {
+    await eda.dmt_Schematic.deleteSchematic(ds.uuid);
+  }
+  await eda.dmt_Project.waitForReady(projectUuid, 30000);
+  schs = (await eda.dmt_Schematic.getAllSchematicsInfo()) || [];
+}
 
 const sch = schs[0];
 let page = (sch.page && sch.page[0]) || null;
@@ -67,7 +87,10 @@ if (!page) {
   page = sch2.page.find(p => p.uuid === pageUuid) || sch2.page[0];
 }
 const tabId = await eda.dmt_EditorControl.openDocument(page.uuid);
-if (tabId) await eda.dmt_EditorControl.waitForDocumentReady(tabId, 60000);
+if (tabId) {
+  await eda.dmt_EditorControl.waitForDocumentReady(tabId, 60000);
+  await eda.dmt_EditorControl.activateDocument(tabId);
+}
 
 const identity = {
   projectId: projectUuid,
@@ -81,9 +104,7 @@ if (shouldClearPageInPlace) {
   const oldTexts = (await eda.sch_PrimitiveText.getAll()) || [];
   if (oldTexts.length) await eda.sch_PrimitiveText.delete(oldTexts.map(t => t.getState_PrimitiveId()));
   const oldWires = (await eda.sch_PrimitiveWire.getAll()) || [];
-  for (const w of oldWires) {
-    await eda.sch_SourcePrimitiveWire.remove({ ...identity, primitiveId: w.getState_PrimitiveId() });
-  }
+  if (oldWires.length) await eda.sch_PrimitiveWire.delete(oldWires.map(w => w.getState_PrimitiveId()));
   const oldFlags = (await eda.sch_PrimitiveComponent.getAll('netflag')) || [];
   const oldParts = (await eda.sch_PrimitiveComponent.getAll('part')) || [];
   const oldPartIds = new Set(oldParts.map(p => p.getState_PrimitiveId()));
@@ -102,12 +123,8 @@ if (shouldClearPageInPlace) {
       }
     }
   }
-  for (const f of oldFlags) {
-    await eda.sch_SourcePrimitiveComponent.removeNetFlag({ ...identity, primitiveId: f.getState_PrimitiveId() });
-  }
-  for (const p of oldParts) {
-    await eda.sch_SourcePrimitiveComponent.remove({ ...identity, primitiveId: p.getState_PrimitiveId() });
-  }
+  const compIdsToDelete = [...oldFlags, ...oldParts].map(c => c.getState_PrimitiveId());
+  if (compIdsToDelete.length) await eda.sch_PrimitiveComponent.delete(compIdsToDelete);
   await eda.sch_Document.waitForAllDocsConsistent({ timeoutMs: 15000 });
 }
 
@@ -632,8 +649,11 @@ await eda.sch_Document.save();
 const consistent = { ok: true, postCanvasSave: true };
 const drc = await eda.sch_Drc.check(true, false, true);
 const drcList = Array.isArray(drc) ? drc : [];
-const drcErrors = drcList.filter(item => String((item && item.type) || 'error').toLowerCase() !== 'warn');
-const drcWarnings = drcList.filter(item => String((item && item.type) || '').toLowerCase() === 'warn');
+const isNonElectricalDrcWarn = (item) =>
+  String((item && item.type) || '').toLowerCase() === 'warn' &&
+  /^(ATTRMATCHCODE|COMPONENTNOTFOUND|LCSC)/i.test(String((item && item.rule) || ''));
+const drcErrors = drcList.filter(item => !isNonElectricalDrcWarn(item));
+const drcWarnings = drcList.filter(isNonElectricalDrcWarn);
 
 return {
   ok: true,
