@@ -5,7 +5,7 @@
 > 参赛话题：`#嘉立创EDA AI生态热身赛`  
 > 参赛赛道：AI Agent 赛道（对应官方选题 #11：嵌入式开发 AI 助手）  
 > 目标版本：嘉立创 EDA 专业版（JLCEDA Pro）v4.1.118+（已全链路实测 v4.1.148）  
-> 回归测试：**64/64 单元测试通过**（含全量 JLCEDA JS 模板 `node --check` 语法门禁） · **零第三方必需依赖** · **原生 stdio MCP Server（11 个工具）** · **5 大厂商模型 5/5 实测通过**
+> 回归测试：**68/68 单元测试通过**（含全量 10 个 JLCEDA JS 模板 `node --check` 语法门禁 + 10 项 PCB DFM 审计测试） · **零第三方必需依赖** · **原生 stdio MCP Server（12 个工具）** · **5 大厂商模型 5/5 实测通过**
 
 ---
 
@@ -141,7 +141,7 @@ PinSync-EDA 内置零第三方依赖的 stdio JSON-RPC 2.0 MCP Server（同时�
 }
 ```
 
-暴露的 **11 个标准 MCP 工具**：
+暴露的 **12 个标准 MCP 工具**：
 
 | MCP 工具名 | 核心能力 |
 |---|---|
@@ -156,6 +156,7 @@ PinSync-EDA 内置零第三方依赖的 stdio JSON-RPC 2.0 MCP Server（同时�
 | `pinsync_search_part` | 检索声明式立创/JLCPCB 器件库（`rules/lcsc_parts.yaml`，支持按基础库/分类过滤） |
 | `pinsync_tidy` | 存量原理图原地美化或 `--relayout` 全画布重排（含电气等价证明 + PMARS Refine 自愈） |
 | `pinsync_audit_layout` | 只读 10 项几何与视觉质检门禁（框间距、A4 边界、标题栏、碰撞、越界与 DRC） |
+| `pinsync_pcb_audit` | 只读 10 项 PCB DFM、布局与 DRC 审计（原生 DRC 树、飞线、去耦电容/晶振距离、丝印压焊盘、JLCPCB 线宽/过孔/板边安全距、封装重叠及原理图 BOM 核对与分房建议） |
 
 ---
 
@@ -187,7 +188,7 @@ PinSync-EDA 内置零第三方依赖的 stdio JSON-RPC 2.0 MCP Server（同时�
 | **G3** | 原理图 ↔ 嵌入式固件双向一致性 Diff 校验与自动修复 | 20% | ✅ 已实现并真机实测通过 |
 | **G4** | BSP 引脚头文件 & 上电自检固件自动生成 + `arduino-cli` 编译闭环 | 15% | ✅ 已实现并真机编译通过 |
 | **G5** | AI 驱动异常自愈、`lceda-pro` ECO 写回与电气/几何双门禁收敛 | 15% | ✅ 已实现并真机收敛归零 |
-| **G6** | 标准 `SKILL.md` + 原生 11 工具 MCP Server + 5 大厂商模型统一实测矩阵 | 10% | ✅ 已完成（5 大厂商 5/5 实测通过 + 实编译） |
+| **G6** | 标准 `SKILL.md` + 原生 12 工具 MCP Server + 5 大厂商模型统一实测矩阵 | 10% | ✅ 已完成（5 大厂商 5/5 实测通过 + 实编译） |
 
 ---
 
@@ -248,10 +249,13 @@ pinsync tidy --project PinSync_Relayout_Demo --relayout --out tmp/relayout_out
 # 8. 只读几何与视觉质检门禁（检查框间距、A4 边界、标题栏、文字碰撞与 DRC）
 pinsync audit-layout --project PinSync_Relayout_Demo --format markdown
 
+# 8b. PCB 侧 10 项 DFM/布局/丝印/板边/DRC 审计（支持在线 --live 或离线 .eprj3/.epcb2/.json + --schematic BOM 核对与分房）
+pinsync pcb-audit --live --project MyBoard --schematic tmp/ir.json --format markdown
+
 # 9. 启动原生零依赖 stdio MCP Server
 pinsync mcp
 
-# 10. 运行单元测试（64/64，含全模板 Node 语法校验）与多厂商大模型统一评测矩阵（输出 benchmarks/RESULTS.md）
+# 10. 运行单元测试（68/68，含全模板 Node 语法校验与 PCB DFM 审计）与多厂商大模型统一评测矩阵（输出 benchmarks/RESULTS.md）
 python -m unittest discover -s tests -v
 python benchmarks/run_matrix.py --deterministic --verify-compile
 ```
@@ -262,14 +266,14 @@ python benchmarks/run_matrix.py --deterministic --verify-compile
 
 ```text
 pinsync-eda/
-├── src/pinsync_eda/       # 核心引擎：双通道提取(.esch2 几何求解)、5-MCU/AF/电压域体检、预处理器级固件 Diff、改版语义 Diff(sch-diff)、BSP、AI ECO、可打板码生图、重排、10 项几何门禁+Refine、11 工具 MCP Server 与 importlib.resources JS 模板引擎（js_loader.py）
-│   └── js_templates/      # 9 个独立 JLCEDA Pro Source API JS 模板（含 @include 复用片段，零 Python f-string 转义，wheel 打包安全）
-├── rules/                 # 声明式 5-MCU 规则库、立创/JLCPCB 基础件库（lcsc_parts.yaml）与防遮挡绘图规范（drafting_standards.yaml）
+├── src/pinsync_eda/       # 核心引擎：双通道提取(.esch2 几何求解)、5-MCU/AF/电压域体检、预处理器级固件 Diff、改版语义 Diff(sch-diff)、BSP、AI ECO、可打板码生图、重排、10 项原理图几何门禁+Refine、10 项 PCB DFM/布局审计(pcb-audit)、12 工具 MCP Server 与 importlib.resources JS 模板引擎（js_loader.py）
+│   └── js_templates/      # 10 个独立 JLCEDA Pro Source API JS 模板（含 @include 复用片段与 PCB 探针，零 Python f-string 转义，wheel 打包安全）
+├── rules/                 # 声明式 5-MCU 规则库、立创/JLCPCB 基础件库（lcsc_parts.yaml）、防遮挡绘图规范（drafting_standards.yaml）与 PCB DFM 规范（pcb_dfm_standards.yaml）
 ├── skills/pinsync-eda/    # 通用 Agent Skill（SKILL.md，适配 Antigravity / Claude Code / Codex / Trae）
 ├── examples/              # 8 个可运行案例（含 555 呼吸灯、正常/错配/陷阱/跨芯片/残缺工程、ESP32 气象站与 STM32 控制器）
 ├── benchmarks/            # 多模型统一评测脚本与 5 大厂商实测日志/报告（benchmarks/RESULTS.md）
 ├── docs/images/           # JLCEDA Pro v4.1.148 真机实测导出高清成果图
-├── tests/                 # 64 项单元测试与回归测试（含全量 JS 模板 node --check 语法校验、AF/电压域 ERC、预处理器解析、sch-diff、可打板最小系统与 10 项几何门禁/Refine）
+├── tests/                 # 68 项单元测试与回归测试（含全量 10 模板 node --check 语法校验、AF/电压域 ERC、预处理器解析、sch-diff、可打板最小系统、10 项原理图几何门禁/Refine 与 10 项 PCB DFM 审计）
 ├── ACCEPTANCE.md          # 立项目标验收表与验证命令
 └── README.md
 ```

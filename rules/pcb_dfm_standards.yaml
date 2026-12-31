@@ -1,0 +1,25 @@
+# PinSync-EDA Declarative PCB DFM & Placement Audit Standards
+# Calibrated to JLCPCB / 嘉立创 standard 2-layer / 4-layer fabrication capabilities
+# and open-source placement/DFM best practices (kicad-placement-mcp, KiCAD_Custom_DRC).
+standard_version: "1.0"
+fab_profile: "JLCPCB_STANDARD"
+
+placement:
+  decoupling_warn_distance_mm: 5.0
+  decoupling_error_distance_mm: 12.0
+  crystal_warn_distance_mm: 12.0
+  courtyard_overlap_tolerance_mm: 0.15
+
+clearance:
+  silkscreen_to_pad_min_mm: 0.15
+  board_edge_copper_min_mm: 0.30
+  board_edge_component_min_mm: 0.50
+
+fabrication:
+  min_trace_width_mm: 0.127      # 5 mil JLCPCB standard 2L floor
+  power_trace_min_width_mm: 0.30 # ~12 mil recommended minimum for power rails
+  min_via_drill_mm: 0.30         # JLCPCB free standard via drill floor
+  min_via_annular_ring_error_mm: 0.075
+  min_via_annular_ring_warn_mm: 0.13
+  min_silkscreen_height_mm: 0.80
+  min_silkscreen_stroke_mm: 0.15

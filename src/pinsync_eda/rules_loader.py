@@ -319,3 +319,50 @@ def search_lcsc_catalog(
         if not needle or all(tok in haystack for tok in needle.split()):
             matches.append({"key": key, **info})
     return matches
+
+
+def load_pcb_dfm_standards(rules_dir: str | Path | None = None) -> dict[str, Any]:
+    """Load declarative JLCPCB/PCB DFM & placement rules (`rules/pcb_dfm_standards.yaml`)."""
+    base = Path(rules_dir) if rules_dir else default_rules_dir()
+    target = base / "pcb_dfm_standards.yaml"
+    if not target.is_file():
+        return {}
+    text = target.read_text(encoding="utf-8")
+    try:
+        import yaml  # type: ignore
+
+        return dict(yaml.safe_load(text) or {})
+    except ImportError:
+        return _two_pass_yaml(text)
+
+
+def get_pcb_dfm_params(
+    rules_dir: str | Path | None = None,
+    overrides: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Return normalized flat PCB DFM & placement thresholds (all distances in mm)."""
+    raw = load_pcb_dfm_standards(rules_dir=rules_dir)
+    placement = raw.get("placement") if isinstance(raw.get("placement"), dict) else {}
+    clearance = raw.get("clearance") if isinstance(raw.get("clearance"), dict) else {}
+    fab = raw.get("fabrication") if isinstance(raw.get("fabrication"), dict) else {}
+
+    params: dict[str, Any] = {
+        "fabProfile": str(raw.get("fab_profile", "JLCPCB_STANDARD")),
+        "decouplingWarnDistanceMm": float(placement.get("decoupling_warn_distance_mm", 5.0)),
+        "decouplingErrorDistanceMm": float(placement.get("decoupling_error_distance_mm", 12.0)),
+        "crystalWarnDistanceMm": float(placement.get("crystal_warn_distance_mm", 12.0)),
+        "courtyardOverlapToleranceMm": float(placement.get("courtyard_overlap_tolerance_mm", 0.15)),
+        "silkscreenToPadMinMm": float(clearance.get("silkscreen_to_pad_min_mm", 0.15)),
+        "boardEdgeCopperMinMm": float(clearance.get("board_edge_copper_min_mm", 0.30)),
+        "boardEdgeComponentMinMm": float(clearance.get("board_edge_component_min_mm", 0.50)),
+        "minTraceWidthMm": float(fab.get("min_trace_width_mm", 0.127)),
+        "powerTraceMinWidthMm": float(fab.get("power_trace_min_width_mm", 0.30)),
+        "minViaDrillMm": float(fab.get("min_via_drill_mm", 0.30)),
+        "minViaAnnularRingErrorMm": float(fab.get("min_via_annular_ring_error_mm", 0.075)),
+        "minViaAnnularRingWarnMm": float(fab.get("min_via_annular_ring_warn_mm", 0.13)),
+        "minSilkscreenHeightMm": float(fab.get("min_silkscreen_height_mm", 0.80)),
+        "minSilkscreenStrokeMm": float(fab.get("min_silkscreen_stroke_mm", 0.15)),
+    }
+    if overrides:
+        params.update(overrides)
+    return params

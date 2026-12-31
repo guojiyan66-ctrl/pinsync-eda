@@ -25,6 +25,7 @@ from pinsync_eda.layout_audit import audit_live_schematic
 from pinsync_eda.linter import lint_hardware_ir
 from pinsync_eda.llm_client import ProviderConfig
 from pinsync_eda.mcp_server import serve_stdio
+from pinsync_eda.pcb_audit import audit_live_pcb, audit_pcb_snapshot, load_pcb_snapshot
 from pinsync_eda.rules_loader import search_lcsc_catalog
 from pinsync_eda.sch_diff import diff_schematics
 from pinsync_eda.synth_sch import synthesize_schematic_from_firmware
@@ -378,6 +379,37 @@ def cmd_sch_diff(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_pcb_audit(args: argparse.Namespace) -> int:
+    sch_ir: HardwareIR | None = None
+    if args.schematic:
+        sch_ir = _load_or_extract_ir(args.schematic, False, None, None, None)
+
+    if args.live:
+        report = audit_live_pcb(
+            session_id=args.session,
+            project_hint=args.project,
+            pcb_name=args.pcb,
+            schematic_ir=sch_ir,
+        )
+    else:
+        if not args.source:
+            raise SystemExit("Either --source <eprj3|epcb2|json> or --live is required.")
+        snap = load_pcb_snapshot(args.source, pcb_name=args.pcb)
+        report = audit_pcb_snapshot(snap, schematic_ir=sch_ir)
+
+    rendered = (
+        report.to_markdown()
+        if args.format == "markdown"
+        else json.dumps(report.to_dict(), ensure_ascii=False, indent=2) + "\n"
+    )
+    if args.out:
+        out_path = Path(args.out)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(rendered, encoding="utf-8")
+    print(rendered, end="")
+    return 0 if report.passed else 2
+
+
 def cmd_mcp(_args: argparse.Namespace) -> int:
     return serve_stdio()
 
@@ -518,6 +550,20 @@ def build_parser() -> argparse.ArgumentParser:
     sdiff.add_argument("--format", choices=("json", "markdown"), default="markdown")
     sdiff.add_argument("--out", "-o", help="Optional report output path")
     sdiff.set_defaults(func=cmd_sch_diff)
+
+    pa = sub.add_parser(
+        "pcb-audit",
+        help="Read-only 10-rule PCB DFM, placement, silkscreen, edge-clearance & DRC audit (live JLCEDA Pro or offline .eprj3/.epcb2/.json)",
+    )
+    pa.add_argument("--source", "-s", help="Offline .eprj3 folder, .epcb2 file, or PCB snapshot .json")
+    pa.add_argument("--live", action="store_true", help="Inspect live PCB open in running JLCEDA Pro window")
+    pa.add_argument("--session", help="Explicit live JLCEDA Pro sessionId")
+    pa.add_argument("--project", help="Target JLCEDA Pro window title/path substring")
+    pa.add_argument("--pcb", help="Optional PCB document name substring")
+    pa.add_argument("--schematic", help="Optional schematic (.eprj3/.net/IR .json) for BOM parity & placement room grouping")
+    pa.add_argument("--format", choices=("json", "markdown"), default="markdown")
+    pa.add_argument("--out", "-o", help="Optional report output path")
+    pa.set_defaults(func=cmd_pcb_audit)
 
     mcp = sub.add_parser("mcp", help="Run PinSync-EDA as a native stdio MCP (Model Context Protocol) server")
     mcp.set_defaults(func=cmd_mcp)

@@ -104,8 +104,19 @@ pinsync audit-layout --project <project-name> --format markdown
 ```
 Both `synth-sch --apply-live` and `tidy` automatically enforce the 10-rule electrical + geometry quality gate and run up to 2 **PMARS Refine** auto-heal passes (dynamically tightening margins/gaps and re-verifying) before reporting `converged: true`.
 
-### Step 8: Native Zero-Dependency Stdio MCP Server (`pinsync mcp`)
-Expose all 11 PinSync-EDA tools (`pinsync_doctor`, `pinsync_extract`, `pinsync_lint`, `pinsync_diff`, `pinsync_sch_diff`, `pinsync_gen_bsp`, `pinsync_agent_fix`, `pinsync_synth_sch`, `pinsync_search_part`, `pinsync_tidy`, `pinsync_audit_layout`) directly to any MCP-compatible host (Antigravity, Claude Code, Codex, Cursor, Trae) via:
+### Step 8: PCB-Side 10-Rule DFM, Placement & DRC Audit (`pinsync pcb-audit`)
+Before exporting Gerbers, run the read-only JLCPCB-calibrated PCB audit (works both live against JLCEDA Pro and offline on `.eprj3`/`.epcb2`/`.json`, with optional `--schematic` BOM parity & placement room grouping):
+```bash
+# Live JLCEDA Pro PCB audit + schematic BOM parity & room suggestions:
+pinsync pcb-audit --live --project <project-name> --schematic tmp/ir.json --format markdown
+
+# Offline .eprj3 / .epcb2 PCB DFM audit:
+pinsync pcb-audit --source <path/to/project.eprj3> --format markdown
+```
+Audits native JLCEDA `pcb_Drc.check` grouped tree, unrouted ratlines, decoupling cap distance to IC VDD pads (`<= 5mm` warn / `12mm` error), crystal proximity (`<= 12mm`), silkscreen-to-pad clearance (`>= 0.15mm`) & legibility (`>= 0.80mm / 0.15mm`), JLCPCB trace/power width (`0.127mm / 0.30mm`), via drill/annular ring (`0.30mm / 0.13mm`), board-edge copper clearance (`>= 0.30mm`), and same-layer courtyard overlaps.
+
+### Step 9: Native Zero-Dependency Stdio MCP Server (`pinsync mcp`)
+Expose all 12 PinSync-EDA tools (`pinsync_doctor`, `pinsync_extract`, `pinsync_lint`, `pinsync_diff`, `pinsync_sch_diff`, `pinsync_gen_bsp`, `pinsync_agent_fix`, `pinsync_synth_sch`, `pinsync_search_part`, `pinsync_tidy`, `pinsync_audit_layout`, `pinsync_pcb_audit`) directly to any MCP-compatible host (Antigravity, Claude Code, Codex, Cursor, Trae) via:
 ```bash
 pinsync mcp
 ```

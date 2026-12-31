@@ -35,6 +35,7 @@ from pinsync_eda.js_loader import (
     render_js_template,
 )
 from pinsync_eda.layout_audit import generate_live_layout_audit_js
+from pinsync_eda.pcb_audit import generate_live_pcb_audit_js
 from pinsync_eda.synth_sch import synthesize_schematic_from_firmware
 from pinsync_eda.tidy_sch import (
     build_attribute_clearance_js_snippet,
@@ -70,6 +71,7 @@ class TestJsTemplateArchitecture(unittest.TestCase):
             "audit_layout.js",
             "live_extract.js",
             "live_probe.js",
+            "pcb_audit.js",
             "relayout_schematic.js",
             "snippets/attribute_clearance.js",
             "snippets/module_framing.js",
@@ -165,6 +167,7 @@ class TestJsTemplateArchitecture(unittest.TestCase):
             "live_extract.js": extract_js,
             "apply_eco.js": eco_js,
             "audit_layout.js": audit_js,
+            "pcb_audit.js": generate_live_pcb_audit_js(pcb_name="PCB1"),
             "tidy_schematic.js": tidy_js,
             "relayout_schematic.js": relayout_js,
         }

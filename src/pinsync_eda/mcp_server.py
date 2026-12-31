@@ -30,6 +30,7 @@ from pinsync_eda.extractors.lceda_cli import _run_cli, detect_eda_binary
 from pinsync_eda.ir import HardwareIR
 from pinsync_eda.layout_audit import audit_live_schematic
 from pinsync_eda.linter import lint_hardware_ir
+from pinsync_eda.pcb_audit import audit_live_pcb, audit_pcb_snapshot, load_pcb_snapshot
 from pinsync_eda.rules_loader import search_lcsc_catalog
 from pinsync_eda.sch_diff import diff_schematics
 from pinsync_eda.synth_sch import synthesize_schematic_from_firmware
@@ -226,6 +227,21 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                 "query": {"type": "string", "description": "Keyword, value, footprint, or LCSC ID (e.g. 'AMS1117', 'crystal', 'C6186')"},
                 "category": {"type": "string", "description": "Optional category filter (mcu, power, crystal, memory, capacitor, resistor, sensor, connector)"},
                 "basic_only": {"type": "boolean", "description": "Return only JLCPCB Basic Parts (no SMT setup fee)"},
+            },
+        },
+    },
+    {
+        "name": "pinsync_pcb_audit",
+        "description": "Read-only 10-rule PCB DFM, placement, silkscreen, edge-clearance & DRC audit (supports live JLCEDA Pro PCB or offline .eprj3/.epcb2/.json, plus optional schematic BOM parity & placement room grouping).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "source": {"type": "string", "description": "Offline .eprj3 folder, .epcb2 file, or PCB snapshot .json"},
+                "live": {"type": "boolean", "description": "Inspect live PCB open in running JLCEDA Pro"},
+                "session": {"type": "string"},
+                "project": {"type": "string"},
+                "pcb": {"type": "string", "description": "Optional PCB name substring"},
+                "schematic": {"type": "string", "description": "Optional schematic (.eprj3/.net/IR .json) for BOM parity & room suggestions"},
             },
         },
     },
@@ -456,6 +472,24 @@ def dispatch_tool(name: str, arguments: dict[str, Any] | None = None) -> dict[st
             basic_only=bool(args.get("basic_only", False)),
         )
         return {"query": str(args.get("query", "")), "count": len(matches), "parts": matches}
+
+    if name == "pinsync_pcb_audit":
+        sch_ir = _load_ir({"source": args["schematic"]}) if args.get("schematic") else None
+        if bool(args.get("live", False)):
+            rep = audit_live_pcb(
+                session_id=args.get("session"),
+                project_hint=args.get("project"),
+                pcb_name=args.get("pcb"),
+                schematic_ir=sch_ir,
+            )
+        else:
+            if not args.get("source"):
+                raise ValueError("Either 'source' or 'live=true' is required for pinsync_pcb_audit.")
+            snap = load_pcb_snapshot(str(args["source"]), pcb_name=args.get("pcb"))
+            rep = audit_pcb_snapshot(snap, schematic_ir=sch_ir)
+        data = rep.to_dict()
+        data["markdown"] = rep.to_markdown()
+        return data
 
     raise ValueError(f"Unknown PinSync MCP tool: {name}")
 
