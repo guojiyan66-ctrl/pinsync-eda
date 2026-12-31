@@ -103,8 +103,12 @@ def validate_remap_candidate(
     if finding_code == "MCU_ADC2_WIFI_CONFLICT":
         if wifi_enabled and gpio in set(rules.get("adc2_pins", [])):
             return False, f"{gpio} is also an ADC2 pin (still conflicts with Wi-Fi)"
-        if str(rules.get("family", "")).lower() == "esp32" and gpio not in _ESP32_ADC1_PINS:
-            return False, f"{gpio} is not an ESP32 ADC1 channel"
+        adc1_list = list(rules.get("adc1_pins") or _ESP32_ADC1_PINS)
+        if str(rules.get("family", "")).lower() == "esp32" and gpio not in adc1_list:
+            return False, f"{gpio} is not an ADC1 channel on {rules.get('mcu', 'ESP32')}"
+    elif finding_code == "MCU_PSRAM_PIN_CONFLICT":
+        if gpio in set(rules.get("octal_psram_reserved_pins", [])):
+            return False, f"{gpio} is also reserved for Octal SPI PSRAM"
     else:
         if gpio in set(rules.get("input_only_pins", [])):
             return False, f"{gpio} is input-only and cannot drive outputs"

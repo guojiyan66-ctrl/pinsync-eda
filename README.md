@@ -5,7 +5,7 @@
 > 参赛话题：`#嘉立创EDA AI生态热身赛`  
 > 参赛赛道：AI Agent 赛道（对应官方选题 #11：嵌入式开发 AI 助手）  
 > 目标版本：嘉立创 EDA 专业版（JLCEDA Pro）v4.1.118+（已全链路实测 v4.1.148）  
-> 回归测试：**43/43 单元测试通过** · **零第三方必需依赖** · **原生 stdio MCP Server（9 个工具）**
+> 回归测试：**50/50 单元测试通过** · **零第三方必需依赖** · **原生 stdio MCP Server（9 个工具）** · **5 大厂商模型 5/5 实测通过**
 
 ---
 
@@ -20,9 +20,9 @@
 **PinSync-EDA** 采用 **「确定性工程引擎底座 + AI Agent 推理修复 + 电气/几何双质检门禁」** 架构：
 
 - **双通道实质接入嘉立创 EDA（支持多页 `--page`）**：离线通道直读 `.eprj3` / Protel2 `.net` 及原生 `.esch2` **二维几何 Union-Find 连通性求解**（支持端点相连、T 型交点与全局网络合并）；在线通道通过 `lceda-pro` CLI（Source API）实时提取网表、执行 ECO 写回并运行 `sch_Drc.check` 复验；
-- **零幻觉确定性体检与双向 Diff**：覆盖 **ESP32 / STM32F103C8T6 / RP2040** 三大主流 MCU 规则库，精准定位固件文件行号并支持 `--fix` 自动修复；
+- **零幻觉确定性体检 + 语义电压域 ERC（5 大主流 MCU）**：覆盖 **ESP32 / ESP32-S3 / ESP32-C3 / STM32F103C8T6 / RP2040** 规则库；借鉴 `embassy-rs/stm32-data` 内置 **STM32 硬件外设复用矩阵（AF / AFIO Remap 合法性与混用校验）** 与 **5V 耐压（FT）引脚表**，并借鉴 `atopile` / `easyeda-mcp-pro` 实现 **跨电压域语义 ERC**（自动拦截 5V 上拉/过压信号直连 3.3V 非 FT 引脚、ESP32-S3 USB-JTAG 与 Octal PSRAM 冲突及 `--strict-power` 去耦检查）；
 - **可编译 BSP 与真机自愈闭环**：自动生成 `board_pins.h` 与上电自检固件，并调用真实 `arduino-cli` 编译器验证；
-- **双向规范出图 + 电气/几何双门禁（`audit-layout`）**：支持从固件一键生成 0-DRC 规范原理图（`synth-sch`）、存量图美化（`tidy`）、杂乱图全画布模块化重排（`tidy --relayout`），并在输出前强制校验 **0 DRC + 0 Lint + 0 网表差异 + 0 几何违规**。
+- **双向规范出图 + 10 项几何质检门禁 & PMARS 自动 Refine 自愈闭环（`audit-layout`）**：支持从固件一键生成 0-DRC 规范原理图（`synth-sch`）、存量图美化（`tidy`）、杂乱图全画布模块化重排（`tidy --relayout`）；借鉴 `tscircuit/pmars-layout` 引入 **10 项全量几何门禁 + 自动 Refine 自愈重试闭环**，输出前强制收敛至 **0 DRC + 0 Lint + 0 网表差异 + 0 几何违规**。
 
 ---
 
@@ -97,15 +97,18 @@ pinsync synth-sch --firmware examples/case7_stm32_smart_controller/stm32_control
 
 ---
 
-### 4. 杂乱原理图全画布模块化重排（`pinsync tidy --relayout`）+ 几何质检门禁（`pinsync audit-layout`）
+### 4. 杂乱原理图全画布模块化重排（`pinsync tidy --relayout`）+ 10 项几何质检门禁与 PMARS 自动 Refine 自愈（`pinsync audit-layout`）
 
-针对器件散乱堆砌的存量原理图，支持通过 `pinsync tidy --relayout` 直接基于纯网表拓扑自动聚类模块、采用纯 Source API 重排至两行 A4 对齐网格（保留全部 LCSC 封装与 BOM 属性），并自动执行 **7 项几何质检门禁**：
+针对器件散乱堆砌的存量原理图，支持通过 `pinsync tidy --relayout` 直接基于纯网表拓扑自动聚类模块、采用纯 Source API 重排至两行 A4 对齐网格（保留全部 LCSC 封装与 BOM 属性），并自动执行 **10 项全量几何质检门禁**；若首轮检出可修复几何违规，自动触发 **PMARS Refine 自愈闭环**（动态收紧/扩张框边距与标签间隙并原地重绘复验）：
 - 同排模块框间距 `>= 15u`（`FRAME_OVERLAP_OR_TIGHT_GUTTER`）
 - 上下排模块垂直留白不压标题（`FRAME_VERTICAL_OVERLAP`）
 - 所有框严格位于 A4 安全内边界 `X: 20..1142`（`FRAME_A4_BORDER_VIOLATION`）
 - 右半区严格避让 A4 标题栏 `Y >= 205`（`FRAME_TITLE_BLOCK_VIOLATION`）
 - 外向 `NetLabel` 100% 对齐校验（`NETLABEL_ALIGNMENT_INCOMPLETE`）
-- 实时画布 `NetLabel` 与器件本体碰撞扫描（`TEXT_COLLISION_DETECTED`）
+- `NetLabel` 与器件本体碰撞扫描（`TEXT_COLLISION_DETECTED`）
+- `NetLabel` 与 `NetLabel` 两两遮挡扫描（`NETLABEL_TEXT_OVERLAP`）
+- 器件 `Designator/Name/Value` 属性与绿线/邻近器件碰撞扫描（`COMPONENT_ATTR_COLLISION`）
+- 器件本体越出所属模块虚线框扫描（`COMPONENT_OUTSIDE_FRAME`）
 - 电气 `0 DRC`（`DRC_NON_ZERO`）
 
 ```bash
@@ -237,7 +240,7 @@ pinsync audit-layout --project PinSync_Relayout_Demo --format markdown
 # 9. 启动原生零依赖 stdio MCP Server
 pinsync mcp
 
-# 10. 运行单元测试（43/43）与多厂商大模型统一评测矩阵（输出 benchmarks/RESULTS.md）
+# 10. 运行单元测试（50/50）与多厂商大模型统一评测矩阵（输出 benchmarks/RESULTS.md）
 python -m unittest discover -s tests -v
 python benchmarks/run_matrix.py --deterministic --verify-compile
 ```
@@ -248,13 +251,13 @@ python benchmarks/run_matrix.py --deterministic --verify-compile
 
 ```text
 pinsync-eda/
-├── src/pinsync_eda/       # 核心引擎：双通道提取(.esch2 几何求解)、MCU 体检、固件 Diff、BSP 生成、AI ECO、码生图、重排、几何门禁与 MCP Server
-├── rules/                 # 声明式 MCU 约束规则库（ESP32 / STM32F103 / RP2040）与防遮挡绘图规范（drafting_standards.yaml）
+├── src/pinsync_eda/       # 核心引擎：双通道提取(.esch2 几何求解)、5-MCU/AF/电压域体检、固件 Diff、BSP 生成、AI ECO、码生图、重排、10 项几何门禁+Refine 与 MCP Server
+├── rules/                 # 声明式 MCU 规则库（ESP32 / ESP32-S3 / ESP32-C3 / STM32F103 AF+FT / RP2040）与防遮挡绘图规范（drafting_standards.yaml）
 ├── skills/pinsync-eda/    # 通用 Agent Skill（SKILL.md，适配 Antigravity / Claude Code / Codex / Trae）
 ├── examples/              # 8 个可运行案例（含 555 呼吸灯、正常/错配/陷阱/跨芯片/残缺工程、ESP32 气象站与 STM32 控制器）
-├── benchmarks/            # 多模型统一评测脚本与各厂商实测日志/报告（benchmarks/RESULTS.md）
+├── benchmarks/            # 多模型统一评测脚本与 5 大厂商实测日志/报告（benchmarks/RESULTS.md）
 ├── docs/images/           # JLCEDA Pro v4.1.148 真机实测导出高清成果图
-├── tests/                 # 43 项单元测试与回归测试（含真实几何瑕疵用例）
+├── tests/                 # 50 项单元测试与回归测试（含 AF/电压域 ERC 与 10 项几何门禁/Refine 用例）
 ├── ACCEPTANCE.md          # 立项目标验收表与验证命令
 └── README.md
 ```

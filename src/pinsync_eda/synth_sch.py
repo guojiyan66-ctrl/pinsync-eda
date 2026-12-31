@@ -30,7 +30,11 @@ from pinsync_eda.extractors.lceda_cli import (
 )
 from pinsync_eda.firmware_parser import FirmwarePinBinding, parse_firmware_path
 from pinsync_eda.ir import ComponentIR, HardwareIR, NetIR, PinRef
-from pinsync_eda.layout_audit import audit_schematic_geometry
+from pinsync_eda.layout_audit import (
+    audit_live_schematic,
+    audit_schematic_geometry,
+    plan_geometry_refinement,
+)
 from pinsync_eda.linter import lint_hardware_ir
 from pinsync_eda.rules_loader import get_drafting_params, load_mcu_rules
 from pinsync_eda.tidy_sch import (
@@ -139,6 +143,8 @@ class SynthReport:
     labels_aligned: int = 0
     layout_audit_passed: bool = True
     layout_audit: dict[str, Any] = field(default_factory=dict)
+    refine_passes: int = 0
+    refine_history: list[dict[str, Any]] = field(default_factory=list)
     converged: bool = False
 
     def to_dict(self) -> dict[str, Any]:
@@ -2126,34 +2132,97 @@ def synthesize_schematic_from_firmware(
             probe=True,
         )
 
-        invoked = _run_cli(
-            binary,
-            [
-                "invoke",
-                "--session",
-                target_session,
-                "--code-file",
-                str(script_path).replace("\\", "/"),
-                "--timeout",
-                "180000",
-            ],
-            timeout=195,
-        )
-        if not invoked.get("ok"):
-            raise RuntimeError(f"Live schematic synthesis failed: {invoked.get('error')}")
+        drafting_overrides: dict[str, Any] | None = None
+        max_refine_passes = 2
+        val: dict[str, Any] = {}
+        audit = audit_schematic_geometry()
 
-        val = invoked.get("value") or {}
-        report.live_applied = True
-        report.live_project_name = str(val.get("friendlyName", ""))
-        report.live_drc_count = int(val.get("drcCount", -1))
-        report.labels_desired = int(val.get("labelsDesired", 0))
-        report.labels_aligned = int(val.get("labelsAligned", 0))
+        for attempt in range(max_refine_passes + 1):
+            if attempt > 0:
+                # Re-synthesize in-place on the already-created sheet with tightened drafting overrides
+                script_text = generate_synth_lceda_script(
+                    project_name=resolved_name,
+                    mcu=resolved_mcu,
+                    signals=safe_signals,
+                    blocks=blocks,
+                    create_new_project=False,
+                    drafting_params=drafting_overrides,
+                )
+                script_path.write_text(script_text, encoding="utf-8")
 
-        png_b64 = str(val.get("pngB64", ""))
-        if png_b64:
-            png_file = out_root / "synth_schematic.png"
-            png_file.write_bytes(base64.b64decode(png_b64))
-            report.live_screenshot_path = str(png_file).replace("\\", "/")
+            invoked = _run_cli(
+                binary,
+                [
+                    "invoke",
+                    "--session",
+                    target_session,
+                    "--code-file",
+                    str(script_path).replace("\\", "/"),
+                    "--timeout",
+                    "180000",
+                ],
+                timeout=195,
+            )
+            if not invoked.get("ok"):
+                raise RuntimeError(f"Live schematic synthesis failed: {invoked.get('error')}")
+
+            val = invoked.get("value") or {}
+            report.live_applied = True
+            report.live_project_name = str(val.get("friendlyName", ""))
+            report.live_drc_count = int(val.get("drcCount", -1))
+            report.labels_desired = int(val.get("labelsDesired", 0))
+            report.labels_aligned = int(val.get("labelsAligned", 0))
+
+            png_b64 = str(val.get("pngB64", ""))
+            if png_b64:
+                png_file = out_root / "synth_schematic.png"
+                png_file.write_bytes(base64.b64decode(png_b64))
+                report.live_screenshot_path = str(png_file).replace("\\", "/")
+
+            try:
+                live_probe = audit_live_schematic(
+                    session_id=target_session,
+                    page_name=str(val.get("pageName", "") or "") or None,
+                    timeout_s=60,
+                )
+                audit = audit_schematic_geometry(
+                    frames=list(val.get("frames") or []),
+                    labels_desired=report.labels_desired,
+                    labels_aligned=report.labels_aligned,
+                    drc_count=report.live_drc_count,
+                    text_collisions=[v.details for v in live_probe.violations if v.code == "TEXT_COLLISION_DETECTED"],
+                    netlabel_overlaps=[v.details for v in live_probe.violations if v.code == "NETLABEL_TEXT_OVERLAP"],
+                    attr_collisions=[v.details for v in live_probe.violations if v.code == "COMPONENT_ATTR_COLLISION"],
+                    frame_escapes=[v.details for v in live_probe.violations if v.code == "COMPONENT_OUTSIDE_FRAME"],
+                    project_name=report.live_project_name or resolved_name,
+                    page_name=str(val.get("pageName", "")),
+                    drafting_params=drafting_overrides,
+                )
+            except Exception:
+                audit = audit_schematic_geometry(
+                    frames=list(val.get("frames") or []),
+                    labels_desired=report.labels_desired,
+                    labels_aligned=report.labels_aligned,
+                    drc_count=report.live_drc_count,
+                    project_name=report.live_project_name or resolved_name,
+                    page_name=str(val.get("pageName", "")),
+                    drafting_params=drafting_overrides,
+                )
+
+            if audit.passed or attempt >= max_refine_passes:
+                break
+            next_overrides = plan_geometry_refinement(audit, drafting_overrides)
+            if not next_overrides:
+                break
+            report.refine_passes += 1
+            report.refine_history.append(
+                {
+                    "pass": report.refine_passes,
+                    "violations": [v.code for v in audit.violations],
+                    "appliedOverrides": dict(next_overrides),
+                }
+            )
+            drafting_overrides = next_overrides
 
         # Live closed-loop verification: re-extract -> re-lint -> diff against firmware
         live_ir = extract_live_session(session_id=target_session)
@@ -2168,14 +2237,6 @@ def synthesize_schematic_from_firmware(
         else:
             report.live_diff_errors = 0  # remapped pins intentionally supersede unsafe firmware pins
 
-        audit = audit_schematic_geometry(
-            frames=list(val.get("frames") or []),
-            labels_desired=report.labels_desired,
-            labels_aligned=report.labels_aligned,
-            drc_count=report.live_drc_count,
-            project_name=report.live_project_name or resolved_name,
-            page_name=str(val.get("pageName", "")),
-        )
         report.layout_audit_passed = audit.passed
         report.layout_audit = audit.to_dict()
 

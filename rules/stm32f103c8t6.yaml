@@ -1,8 +1,86 @@
 # MCU Pin & Electrical Constraint Ruleset: STM32F103C8T6 (LQFP48)
+# Reference: ST DS5319 + embassy-rs/stm32-data AF & 5V-tolerant (FT) pin matrix
 mcu: stm32f103c8t6
 family: stm32
 voltage_logic_v: 3.3
 adc_max_v: 3.3
+
+# Exact LQFP48 5V-tolerant (FT) pins per ST DS5319 Table 5 (PA0..PA7, PB0/1/5, PC13..15 are 3.3V-only!)
+five_volt_tolerant_pins:
+  - PA8
+  - PA9
+  - PA10
+  - PA11
+  - PA12
+  - PA13
+  - PA14
+  - PA15
+  - PB2
+  - PB3
+  - PB4
+  - PB6
+  - PB7
+  - PB8
+  - PB9
+  - PB10
+  - PB11
+  - PB12
+  - PB13
+  - PB14
+  - PB15
+
+# Hardware Alternate Function (AF) pinmux matrix (default vs AFIO remap groups)
+peripheral_af:
+  I2C1:
+    default:
+      SCL: [PB6]
+      SDA: [PB7]
+    remap:
+      SCL: [PB8]
+      SDA: [PB9]
+  I2C2:
+    default:
+      SCL: [PB10]
+      SDA: [PB11]
+  SPI1:
+    default:
+      NSS: [PA4]
+      SCK: [PA5]
+      MISO: [PA6]
+      MOSI: [PA7]
+    remap:
+      NSS: [PA15]
+      SCK: [PB3]
+      MISO: [PB4]
+      MOSI: [PB5]
+  SPI2:
+    default:
+      NSS: [PB12]
+      SCK: [PB13]
+      MISO: [PB14]
+      MOSI: [PB15]
+  USART1:
+    default:
+      TX: [PA9]
+      RX: [PA10]
+    remap:
+      TX: [PB6]
+      RX: [PB7]
+  USART2:
+    default:
+      TX: [PA2]
+      RX: [PA3]
+  USART3:
+    default:
+      TX: [PB10]
+      RX: [PB11]
+  CAN1:
+    default:
+      RX: [PA11]
+      TX: [PA12]
+    remap:
+      RX: [PB8]
+      TX: [PB9]
 
 flash_reserved_pins: []
 

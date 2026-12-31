@@ -1,20 +1,26 @@
 """Deterministic Schematic Geometry & Visual Quality Gate (`pinsync audit-layout`).
 
-Closes the visual quality loop so PinSync-EDA never claims `converged: true`
-when a generated or tidied JLCEDA Pro schematic still contains visual defects:
-1. `FRAME_OVERLAP_OR_TIGHT_GUTTER`: Adjacent module frames in the same row overlap
-   or violate the minimum inter-module horizontal gutter (`>= min_gutter`, default 15u).
-2. `FRAME_VERTICAL_OVERLAP`: Vertically stacked module frames crowd or overlap the
-   lower module's section heading (`top.minY - bot.maxY < 15u`).
-3. `FRAME_A4_BORDER_VIOLATION`: Any module frame breaches the A4 inner drawing border
-   (left `< 20`, right `> 1142` vs red border at `X=1150`, bottom `< 20`, top `> 815`).
-4. `FRAME_TITLE_BLOCK_VIOLATION`: Any module frame in the right zone (`maxX > 460`)
-   encroaches on or sits too close to the A4 bottom-right title block (`minY < 205`).
-5. `NETLABEL_ALIGNMENT_INCOMPLETE`: Outward NetLabel alignment missed one or more
-   labels (`labels_aligned < labels_desired`).
-6. `TEXT_COLLISION_DETECTED`: Live canvas geometry scan detects a NetLabel or
-   component attribute colliding with a pin number, component body, or wire.
-7. `DRC_NON_ZERO`: Electrical DRC reported one or more violations (`drc_count > 0`).
+Closes the visual quality loop (inspired by tscircuit PMARS Refine & KiCad preflight)
+so PinSync-EDA never claims `converged: true` when a generated or tidied JLCEDA Pro
+schematic still contains visual or geometric defects:
+1.  `FRAME_OVERLAP_OR_TIGHT_GUTTER`: Adjacent module frames in the same row overlap
+    or violate the minimum inter-module horizontal gutter (`>= min_gutter`, default 15u).
+2.  `FRAME_VERTICAL_OVERLAP`: Vertically stacked module frames crowd or overlap the
+    lower module's section heading (`top.minY - bot.maxY < 15u`).
+3.  `FRAME_A4_BORDER_VIOLATION`: Any module frame breaches the A4 inner drawing border
+    (left `< 20`, right `> 1142` vs red border at `X=1150`, bottom `< 20`, top `> 815`).
+4.  `FRAME_TITLE_BLOCK_VIOLATION`: Any module frame in the right zone (`maxX > 460`)
+    encroaches on or sits too close to the A4 bottom-right title block (`minY < 205`).
+5.  `NETLABEL_ALIGNMENT_INCOMPLETE`: Outward NetLabel alignment missed one or more
+    labels (`labels_aligned < labels_desired`).
+6.  `TEXT_COLLISION_DETECTED`: Live canvas geometry scan detects a NetLabel colliding
+    with a component body or pin number.
+7.  `DRC_NON_ZERO`: Electrical DRC reported one or more violations (`drc_count > 0`).
+8.  `NETLABEL_TEXT_OVERLAP`: Two standalone NetLabels overlap each other visually.
+9.  `COMPONENT_ATTR_COLLISION`: A visible component Designator/Name/Value attribute
+    overlaps a schematic wire or another component's body.
+10. `COMPONENT_OUTSIDE_FRAME`: When module frames are drawn, a component body extends
+    outside every enclosing dashed module frame.
 """
 
 from __future__ import annotations
@@ -56,6 +62,9 @@ class LayoutAuditReport:
     labels_aligned: int = 0
     drc_count: int | None = None
     text_collision_count: int = 0
+    netlabel_overlap_count: int = 0
+    attr_collision_count: int = 0
+    frame_escape_count: int = 0
     violations: list[LayoutViolation] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
@@ -66,7 +75,11 @@ class LayoutAuditReport:
         lines = [
             f"## PinSync-EDA Geometry Audit Gate — {status}",
             f"- **Project**: `{self.project_name or 'N/A'}` (Page: `{self.page_name or 'P1'}`)",
-            f"- **Frames Checked**: {self.frame_count} | **DRC**: {self.drc_count if self.drc_count is not None else 'N/A'} | **Text Collisions**: {self.text_collision_count}",
+            (
+                f"- **Frames Checked**: {self.frame_count} | **DRC**: {self.drc_count if self.drc_count is not None else 'N/A'} | "
+                f"**Label/Body Collisions**: {self.text_collision_count} | **Label/Label Overlaps**: {self.netlabel_overlap_count} | "
+                f"**Attr Collisions**: {self.attr_collision_count} | **Frame Escapes**: {self.frame_escape_count}"
+            ),
         ]
         if self.labels_desired > 0:
             lines.append(f"- **Outward NetLabel Alignment**: {self.labels_aligned}/{self.labels_desired}")
@@ -109,6 +122,9 @@ def audit_schematic_geometry(
     labels_aligned: int = 0,
     drc_count: int | None = None,
     text_collisions: list[dict[str, Any]] | None = None,
+    netlabel_overlaps: list[dict[str, Any]] | None = None,
+    attr_collisions: list[dict[str, Any]] | None = None,
+    frame_escapes: list[dict[str, Any]] | None = None,
     project_name: str = "",
     page_name: str = "",
     drafting_params: dict[str, Any] | None = None,
@@ -211,7 +227,7 @@ def audit_schematic_geometry(
             )
         )
 
-    # 4. Live text/pin/wire collision list (when supplied by canvas geometry probe)
+    # 4. Live text/pin/wire/frame collision lists (supplied by live canvas geometry probe)
     collisions = list(text_collisions or [])
     for col in collisions:
         violations.append(
@@ -220,6 +236,48 @@ def audit_schematic_geometry(
                 severity="ERROR",
                 message=str(col.get("message") or f"Text collision on '{col.get('text', '?')}'"),
                 details=col,
+            )
+        )
+
+    nl_overlaps = list(netlabel_overlaps or [])
+    for ov in nl_overlaps:
+        violations.append(
+            LayoutViolation(
+                code="NETLABEL_TEXT_OVERLAP",
+                severity="ERROR",
+                message=str(
+                    ov.get("message")
+                    or f"NetLabel '{ov.get('a', '?')}' overlaps NetLabel '{ov.get('b', '?')}'."
+                ),
+                details=ov,
+            )
+        )
+
+    attr_cols = list(attr_collisions or [])
+    for ac in attr_cols:
+        violations.append(
+            LayoutViolation(
+                code="COMPONENT_ATTR_COLLISION",
+                severity="ERROR",
+                message=str(
+                    ac.get("message")
+                    or f"Component attribute '{ac.get('designator', '?')}.{ac.get('key', '?')}' collides with {ac.get('target', 'geometry')}."
+                ),
+                details=ac,
+            )
+        )
+
+    escapes = list(frame_escapes or [])
+    for esc in escapes:
+        violations.append(
+            LayoutViolation(
+                code="COMPONENT_OUTSIDE_FRAME",
+                severity="ERROR",
+                message=str(
+                    esc.get("message")
+                    or f"Component '{esc.get('designator', '?')}' extends outside its module dashed frame."
+                ),
+                details=esc,
             )
         )
 
@@ -247,8 +305,57 @@ def audit_schematic_geometry(
         labels_aligned=labels_aligned,
         drc_count=drc_count,
         text_collision_count=len(collisions),
+        netlabel_overlap_count=len(nl_overlaps),
+        attr_collision_count=len(attr_cols),
+        frame_escape_count=len(escapes),
         violations=violations,
     )
+
+
+def plan_geometry_refinement(
+    audit: LayoutAuditReport,
+    current_overrides: dict[str, Any] | None = None,
+) -> dict[str, Any] | None:
+    """PMARS-inspired Refine planner: translate audit failures into tightened drafting overrides.
+
+    Returns a new drafting_params override dict for a closed-loop Refine retry pass,
+    or `None` when the audit already passed or no geometric parameter can address the failure.
+    """
+    if audit.passed:
+        return None
+    codes = {v.code for v in audit.violations if v.severity == "ERROR"}
+    base = get_drafting_params(overrides=current_overrides)
+    next_ov: dict[str, Any] = dict(current_overrides or {})
+    changed = False
+
+    if codes & {"FRAME_OVERLAP_OR_TIGHT_GUTTER", "FRAME_A4_BORDER_VIOLATION"}:
+        next_ov["framePaddingX"] = max(6.0, float(base.get("framePaddingX", 12.0)) - 4.0)
+        next_ov["targetFrameGutter"] = max(20.0, float(base.get("targetFrameGutter", 20.0)) + 4.0)
+        next_ov["leftStubLength"] = max(20, int(base.get("leftStubLength", 30)) - 5)
+        next_ov["rightStubLength"] = max(20, int(base.get("rightStubLength", 30)) - 5)
+        changed = True
+
+    if codes & {"FRAME_VERTICAL_OVERLAP", "FRAME_TITLE_BLOCK_VIOLATION"}:
+        next_ov["framePaddingY"] = max(6.0, float(base.get("framePaddingY", 12.0)) - 4.0)
+        next_ov["titleBlockClearanceY"] = max(205.0, float(base.get("titleBlockClearanceY", 205.0)) + 5.0)
+        changed = True
+
+    if "COMPONENT_OUTSIDE_FRAME" in codes:
+        next_ov["framePaddingX"] = min(20.0, float(next_ov.get("framePaddingX", base.get("framePaddingX", 12.0))) + 4.0)
+        next_ov["framePaddingY"] = min(20.0, float(next_ov.get("framePaddingY", base.get("framePaddingY", 12.0))) + 4.0)
+        changed = True
+
+    if codes & {"TEXT_COLLISION_DETECTED", "NETLABEL_TEXT_OVERLAP", "COMPONENT_ATTR_COLLISION"}:
+        next_ov["netLabelAnchorGap"] = min(10.0, float(base.get("netLabelAnchorGap", 4.0)) + 2.0)
+        next_ov["wireClearanceMargin"] = min(8.0, float(base.get("wireClearanceMargin", 3.0)) + 2.0)
+        next_ov["repositionCollidingComponentAttributes"] = True
+        changed = True
+
+    if "NETLABEL_ALIGNMENT_INCOMPLETE" in codes:
+        next_ov["outwardNetLabelAlignment"] = True
+        changed = True
+
+    return next_ov if changed else None
 
 
 def generate_live_layout_audit_js(
@@ -346,32 +453,102 @@ for (const p of parts) {
 }
 
 const allAttrs = (await eda.sch_PrimitiveAttribute.getAll()) || [];
+const allWires = (await eda.sch_PrimitiveWire.getAll()) || [];
 const charW = Number(DRAFTING.attributeCharWidthUnits || 7.4);
 const textH = Number(DRAFTING.attributeTextHeightUnits || 9);
 const rectHit = (a, b) => !(a.maxX <= b.minX || a.minX >= b.maxX || a.maxY <= b.minY || a.minY >= b.maxY);
+const shrinkRect = (r, m) => ({ minX: r.minX + m, minY: r.minY + m, maxX: r.maxX - m, maxY: r.maxY - m });
+
+const wireSegs = [];
+for (const w of allWires) {
+  const line = typeof w.getState_Line === 'function' ? w.getState_Line() : null;
+  if (!Array.isArray(line)) continue;
+  const flat = Array.isArray(line[0]) ? line.flat(2) : line;
+  for (let i = 0; i + 3 < flat.length; i += 2) {
+    const x1 = Number(flat[i]), y1 = Number(flat[i + 1]), x2 = Number(flat[i + 2]), y2 = Number(flat[i + 3]);
+    if ([x1, y1, x2, y2].every(Number.isFinite)) {
+      wireSegs.push({ minX: Math.min(x1, x2), maxX: Math.max(x1, x2), minY: Math.min(y1, y2), maxY: Math.max(y1, y2) });
+    }
+  }
+}
+
+const partDesById = new Map();
+for (const p of parts) {
+  partDesById.set(p.getState_PrimitiveId(), String(p.getState_Designator() || ''));
+}
+
 const textCollisions = [];
+const netlabelOverlaps = [];
+const attrCollisions = [];
+const frameEscapes = [];
+const standaloneLabelBoxes = [];
+
+function attrBox(ax, ay, text, am) {
+  const lw = Math.max(14, text.length * charW);
+  if (am === 7 || am === 8 || am === 9) {
+    return { minX: ax - lw, minY: ay - 4, maxX: ax, maxY: ay + 4 };
+  }
+  if (am === 4 || am === 5 || am === 6) {
+    return { minX: ax - lw / 2, minY: ay - 4, maxX: ax + lw / 2, maxY: ay + 4 };
+  }
+  if (am === 2) {
+    return { minX: ax, minY: ay - 4, maxX: ax + lw, maxY: ay + 4 };
+  }
+  return { minX: ax, minY: ay, maxX: ax + lw, maxY: ay + textH };
+}
 
 for (const a of allAttrs) {
   const pid = typeof a.getState_ParentPrimitiveId === 'function' ? a.getState_ParentPrimitiveId() : null;
-  if (pid && (partIds.has(pid) || flagIds.has(pid))) continue;
+  const vis = typeof a.getState_Visible === 'function' ? a.getState_Visible() : true;
+  if (vis === false) continue;
   const k = String(a.getState_Key() || '').toLowerCase();
   const v = String(a.getState_Value() || '');
-  if (k !== 'name' || !v || v.startsWith('={')) continue;
+  if (!v || v.startsWith('={')) continue;
   const ax = Number(a.getState_X());
   const ay = Number(a.getState_Y());
   if (!Number.isFinite(ax) || !Number.isFinite(ay)) continue;
-  const lw = Math.max(16, v.length * charW);
   const am = typeof a.getState_AlignMode === 'function' ? Number(a.getState_AlignMode() || 3) : 3;
-  let box;
-  if (am === 7 || am === 8 || am === 9) {
-    box = { minX: ax - lw, minY: ay - 4, maxX: ax, maxY: ay + 4 };
-  } else if (am === 4 || am === 5 || am === 6) {
-    box = { minX: ax - lw / 2, minY: ay - 4, maxX: ax + lw / 2, maxY: ay + 4 };
-  } else if (am === 2) {
-    box = { minX: ax, minY: ay - 4, maxX: ax + lw, maxY: ay + 4 };
-  } else {
-    box = { minX: ax, minY: ay, maxX: ax + lw, maxY: ay + textH };
+  const box = attrBox(ax, ay, v, am);
+
+  if (pid && partIds.has(pid)) {
+    if (k !== 'designator' && k !== 'name' && k !== 'value') continue;
+    const ownerDes = partDesById.get(pid) || '';
+    const inner = shrinkRect(box, 1.5);
+    if (inner.maxX <= inner.minX || inner.maxY <= inner.minY) continue;
+    for (const bb of bodyBoxes) {
+      if (bb.designator === ownerDes) continue;
+      if (rectHit(inner, bb)) {
+        attrCollisions.push({
+          kind: 'attr_on_other_body',
+          designator: ownerDes,
+          key: k,
+          text: v,
+          target: bb.designator,
+          message: `Attribute '${ownerDes}.${k}' ('${v}') overlaps component '${bb.designator}' body.`,
+        });
+        break;
+      }
+    }
+    for (const ws of wireSegs) {
+      if (rectHit(inner, ws)) {
+        attrCollisions.push({
+          kind: 'attr_on_wire',
+          designator: ownerDes,
+          key: k,
+          text: v,
+          target: 'wire',
+          message: `Attribute '${ownerDes}.${k}' ('${v}') at (${ax},${ay}) crosses a schematic wire.`,
+        });
+        break;
+      }
+    }
+    continue;
   }
+
+  if (pid && flagIds.has(pid)) continue;
+  if (k !== 'name') continue;
+
+  standaloneLabelBoxes.push({ text: v, x: ax, y: ay, am, box });
   for (const bb of bodyBoxes) {
     if (rectHit(box, bb)) {
       textCollisions.push({
@@ -386,6 +563,46 @@ for (const a of allAttrs) {
   }
 }
 
+// 3. Pairwise standalone NetLabel overlap check (Rule 8)
+for (let i = 0; i < standaloneLabelBoxes.length; i += 1) {
+  for (let j = i + 1; j < standaloneLabelBoxes.length; j += 1) {
+    const la = standaloneLabelBoxes[i];
+    const lb = standaloneLabelBoxes[j];
+    const sa = shrinkRect(la.box, 1.0);
+    const sb = shrinkRect(lb.box, 1.0);
+    if (sa.maxX > sa.minX && sb.maxX > sb.minX && rectHit(sa, sb)) {
+      netlabelOverlaps.push({
+        a: la.text,
+        b: lb.text,
+        message: `NetLabel '${la.text}' at (${la.x},${la.y}) overlaps NetLabel '${lb.text}' at (${lb.x},${lb.y}).`,
+      });
+    }
+  }
+}
+
+// 4. Component-outside-module-frame check (Rule 10)
+if (frames.length > 0) {
+  const fRects = frames.map(f => ({
+    title: f.title,
+    minX: f.topLeftX - 2,
+    maxX: f.topLeftX + f.width + 2,
+    minY: f.topLeftY - f.height - 2,
+    maxY: f.topLeftY + 2,
+  }));
+  for (const bb of bodyBoxes) {
+    const insideAny = fRects.some(
+      fr => bb.minX >= fr.minX && bb.maxX <= fr.maxX && bb.minY >= fr.minY && bb.maxY <= fr.maxY
+    );
+    if (!insideAny) {
+      frameEscapes.push({
+        designator: bb.designator,
+        bodyBox: bb,
+        message: `Component '${bb.designator}' (${Math.round(bb.minX)}..${Math.round(bb.maxX)}, ${Math.round(bb.minY)}..${Math.round(bb.maxY)}) extends outside every module dashed frame.`,
+      });
+    }
+  }
+}
+
 const drc = await eda.sch_Drc.check(true, false, true);
 return {
   ok: true,
@@ -393,6 +610,9 @@ return {
   pageName: page.name || '',
   frames,
   textCollisions,
+  netlabelOverlaps,
+  attrCollisions,
+  frameEscapes,
   drcCount: Array.isArray(drc) ? drc.length : -1,
 };
 """
@@ -406,7 +626,7 @@ def audit_live_schematic(
     page_name: str | None = None,
     timeout_s: int = 60,
 ) -> LayoutAuditReport:
-    """Run read-only geometry & visual quality audit on a live JLCEDA Pro schematic."""
+    """Run read-only 10-rule geometry & visual quality audit on a live JLCEDA Pro schematic."""
     binary = detect_eda_binary()
     if not binary:
         raise RuntimeError("lceda-pro / easyeda-pro not found on PATH.")
@@ -444,6 +664,9 @@ def audit_live_schematic(
         frames=val.get("frames") or [],
         drc_count=int(val.get("drcCount", -1)),
         text_collisions=val.get("textCollisions") or [],
+        netlabel_overlaps=val.get("netlabelOverlaps") or [],
+        attr_collisions=val.get("attrCollisions") or [],
+        frame_escapes=val.get("frameEscapes") or [],
         project_name=str(val.get("projectName", "")),
         page_name=str(val.get("pageName", "")),
     )

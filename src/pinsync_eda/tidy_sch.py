@@ -31,7 +31,11 @@ from pinsync_eda.extractors.lceda_cli import (
     resolve_live_session,
 )
 from pinsync_eda.ir import HardwareIR
-from pinsync_eda.layout_audit import audit_schematic_geometry
+from pinsync_eda.layout_audit import (
+    audit_live_schematic,
+    audit_schematic_geometry,
+    plan_geometry_refinement,
+)
 from pinsync_eda.rules_loader import get_drafting_params
 
 
@@ -58,6 +62,8 @@ class TidyReport:
     script_path: str = ""
     layout_audit_passed: bool = True
     layout_audit: dict[str, Any] = field(default_factory=dict)
+    refine_passes: int = 0
+    refine_history: list[dict[str, Any]] = field(default_factory=list)
     converged: bool = False
 
     def to_dict(self) -> dict[str, Any]:
@@ -2759,9 +2765,10 @@ def tidy_live_schematic(
     project_hint: str | None = None,
     page_name: str | None = None,
     relayout: bool = False,
+    max_refine_passes: int = 2,
     timeout_s: int = 180,
 ) -> TidyReport:
-    """Audit and auto-tidy (or --relayout) an existing live JLCEDA Pro schematic with electrical equivalence proof."""
+    """Audit and auto-tidy (or --relayout) a live JLCEDA Pro schematic with electrical equivalence proof & PMARS Refine loop."""
     binary = detect_eda_binary()
     if not binary:
         raise RuntimeError("lceda-pro / easyeda-pro not found on PATH.")
@@ -2780,56 +2787,106 @@ def tidy_live_schematic(
     before_ir = extract_live_session(session_id=target_session, page_name=page_name, timeout_s=timeout_s)
     before_ir.save(out_root / "before_tidy_ir.json")
 
-    # 2. Write and run either in-place tidy or full modular two-row A4 --relayout script
-    if relayout:
-        script_text = generate_relayout_lceda_script(before_ir, page_name=page_name)
-        script_path = out_root / "relayout_schematic.js"
-    else:
-        script_text = generate_tidy_lceda_script(page_name=page_name)
-        script_path = out_root / "tidy_schematic.js"
-    script_path.write_text(script_text, encoding="utf-8")
-
-    invoked = _run_cli(
-        binary,
-        [
-            "invoke",
-            "--session",
-            target_session,
-            "--code-file",
-            str(script_path).replace("\\", "/"),
-            "--timeout",
-            str(timeout_s * 1000),
-        ],
-        timeout=timeout_s + 15,
-    )
-    if not invoked.get("ok"):
-        raise RuntimeError(f"Live tidy invoke failed: {invoked.get('error')}")
-
-    val = invoked.get("value") or {}
+    # 2. Execute Pass 1 + PMARS closed-loop Refine auto-heal if geometry gate detects fixable violations
+    drafting_overrides: dict[str, Any] | None = None
+    refine_passes = 0
+    refine_history: list[dict[str, Any]] = []
+    val: dict[str, Any] = {}
     before_png_path = ""
     after_png_path = ""
-    if val.get("beforePngB64"):
-        p = out_root / "before_tidy.png"
-        p.write_bytes(base64.b64decode(val["beforePngB64"]))
-        before_png_path = str(p).replace("\\", "/")
-    if val.get("afterPngB64"):
-        p = out_root / "after_tidy.png"
-        p.write_bytes(base64.b64decode(val["afterPngB64"]))
-        after_png_path = str(p).replace("\\", "/")
+    script_path = out_root / ("relayout_schematic.js" if relayout else "tidy_schematic.js")
+    audit = audit_schematic_geometry()
+
+    for attempt in range(max(1, max_refine_passes + 1)):
+        if relayout:
+            script_text = generate_relayout_lceda_script(
+                before_ir,
+                drafting_params=drafting_overrides,
+                page_name=page_name,
+            )
+        else:
+            script_text = generate_tidy_lceda_script(
+                drafting_params=drafting_overrides,
+                page_name=page_name,
+            )
+        script_path.write_text(script_text, encoding="utf-8")
+
+        invoked = _run_cli(
+            binary,
+            [
+                "invoke",
+                "--session",
+                target_session,
+                "--code-file",
+                str(script_path).replace("\\", "/"),
+                "--timeout",
+                str(timeout_s * 1000),
+            ],
+            timeout=timeout_s + 15,
+        )
+        if not invoked.get("ok"):
+            raise RuntimeError(f"Live tidy invoke failed: {invoked.get('error')}")
+
+        val = invoked.get("value") or {}
+        if val.get("beforePngB64") and not before_png_path:
+            p = out_root / "before_tidy.png"
+            p.write_bytes(base64.b64decode(val["beforePngB64"]))
+            before_png_path = str(p).replace("\\", "/")
+        if val.get("afterPngB64"):
+            p = out_root / "after_tidy.png"
+            p.write_bytes(base64.b64decode(val["afterPngB64"]))
+            after_png_path = str(p).replace("\\", "/")
+
+        # Run full 10-rule live canvas geometry audit (merging labels_desired/labels_aligned from this pass)
+        try:
+            live_probe = audit_live_schematic(
+                session_id=target_session,
+                page_name=page_name or str(val.get("pageName", "") or "") or None,
+                timeout_s=min(60, timeout_s),
+            )
+            audit = audit_schematic_geometry(
+                frames=list(val.get("moduleGroups") or []),
+                labels_desired=int(val.get("labelsDesired", 0)),
+                labels_aligned=int(val.get("labelsAligned", 0)),
+                drc_count=int(val.get("afterDrcCount", -1)),
+                text_collisions=[v.details for v in live_probe.violations if v.code == "TEXT_COLLISION_DETECTED"],
+                netlabel_overlaps=[v.details for v in live_probe.violations if v.code == "NETLABEL_TEXT_OVERLAP"],
+                attr_collisions=[v.details for v in live_probe.violations if v.code == "COMPONENT_ATTR_COLLISION"],
+                frame_escapes=[v.details for v in live_probe.violations if v.code == "COMPONENT_OUTSIDE_FRAME"],
+                project_name=str(val.get("projectName", before_ir.project_name)),
+                page_name=str(val.get("pageName", before_ir.metadata.get("pageName", ""))),
+                drafting_params=drafting_overrides,
+            )
+        except Exception:
+            audit = audit_schematic_geometry(
+                frames=list(val.get("moduleGroups") or []),
+                labels_desired=int(val.get("labelsDesired", 0)),
+                labels_aligned=int(val.get("labelsAligned", 0)),
+                drc_count=int(val.get("afterDrcCount", -1)),
+                project_name=str(val.get("projectName", before_ir.project_name)),
+                page_name=str(val.get("pageName", before_ir.metadata.get("pageName", ""))),
+                drafting_params=drafting_overrides,
+            )
+
+        if audit.passed or attempt >= max_refine_passes:
+            break
+        next_overrides = plan_geometry_refinement(audit, drafting_overrides)
+        if not next_overrides:
+            break
+        refine_passes += 1
+        refine_history.append(
+            {
+                "pass": refine_passes,
+                "violations": [v.code for v in audit.violations],
+                "appliedOverrides": dict(next_overrides),
+            }
+        )
+        drafting_overrides = next_overrides
 
     # 3. Capture AFTER electrical netlist and verify 100% electrical equivalence
     after_ir = extract_live_session(session_id=target_session, page_name=page_name, timeout_s=timeout_s)
     after_ir.save(out_root / "after_tidy_ir.json")
     diffs = _compare_electrical_connectivity(before_ir, after_ir)
-
-    audit = audit_schematic_geometry(
-        frames=list(val.get("moduleGroups") or []),
-        labels_desired=int(val.get("labelsDesired", 0)),
-        labels_aligned=int(val.get("labelsAligned", 0)),
-        drc_count=int(val.get("afterDrcCount", -1)),
-        project_name=str(val.get("projectName", before_ir.project_name)),
-        page_name=str(val.get("pageName", before_ir.metadata.get("pageName", ""))),
-    )
 
     report = TidyReport(
         project_name=str(val.get("projectName", before_ir.project_name)),
@@ -2853,6 +2910,8 @@ def tidy_live_schematic(
         script_path=str(script_path).replace("\\", "/"),
         layout_audit_passed=audit.passed,
         layout_audit=audit.to_dict(),
+        refine_passes=refine_passes,
+        refine_history=refine_history,
         converged=(len(diffs) == 0 and int(val.get("afterDrcCount", -1)) == 0 and audit.passed),
     )
     (out_root / "tidy_report.json").write_text(

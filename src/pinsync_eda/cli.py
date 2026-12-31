@@ -137,6 +137,8 @@ def _load_provider(config_path: str | None, vendor_name: str | None) -> Provider
         model=chosen["model"],
         base_url=chosen["base_url"],
         api_key_env=chosen["api_key_env"],
+        base_url_env=str(chosen.get("base_url_env", "")),
+        model_env=str(chosen.get("model_env", "")),
         temperature=float(chosen.get("temperature", 0.1)),
         max_tokens=int(chosen.get("max_tokens", 2048)),
         timeout_s=int(chosen.get("timeout_s", 90)),
@@ -174,6 +176,8 @@ def cmd_lint(args: argparse.Namespace) -> int:
         mcu=args.mcu,
         wifi_enabled=args.wifi,
         strict_i2c_pullup=args.strict_i2c,
+        octal_psram=getattr(args, "octal_psram", False),
+        strict_power=getattr(args, "strict_power", False),
     )
     text = (
         result.to_markdown()
@@ -332,9 +336,11 @@ def build_parser() -> argparse.ArgumentParser:
     lint.add_argument("--session", help="Optional explicit JLCEDA Pro sessionId for --live")
     lint.add_argument("--project", help="Optional project name/title filter when multiple JLCEDA windows are open")
     lint.add_argument("--page", help="Optional schematic sheet/page name for multi-sheet projects")
-    lint.add_argument("--mcu", help="Target MCU ruleset (esp32-wroom-32, stm32f103c8t6, rp2040)")
+    lint.add_argument("--mcu", help="Target MCU ruleset (esp32-wroom-32, esp32-s3, esp32-c3, stm32f103c8t6, rp2040)")
     lint.add_argument("--wifi", action="store_true", help="Treat Wi-Fi/BLE as active (escalates ESP32 ADC2 usage to ERROR)")
     lint.add_argument("--strict-i2c", action="store_true", help="Require explicit pull-up resistors even for breakout modules")
+    lint.add_argument("--octal-psram", action="store_true", help="Escalate ESP32-S3 Octal PSRAM GPIO33-37 usage to ERROR")
+    lint.add_argument("--strict-power", action="store_true", help="Require MCU VDD decoupling capacitor to GND")
     lint.add_argument("--format", choices=("json", "markdown"), default="markdown")
     lint.add_argument("--out", "-o", help="Optional report file path")
     lint.set_defaults(func=cmd_lint)

@@ -2,13 +2,16 @@
 name: pinsync-eda
 description: >-
   Bidirectional JLCEDA / EasyEDA Pro schematic <-> embedded firmware agent
-  (ESP32, STM32F103, RP2040): audit schematics against firmware, detect MCU pin
-  & electrical hazards (input-only pins, strapping boot traps, ADC2/Wi-Fi
-  conflicts, missing I2C pull-ups), generate compilable BSP & bring-up self-test
-  firmware, emit verified 10-grid-aligned JLCEDA Source API ECO writeback
-  scripts, synthesize clean 0-DRC schematics directly from firmware pin
-  definitions (`pinsync synth-sch`), and auto-tidy / de-overlap any existing
-  JLCEDA schematic with mathematical netlist equivalence proof (`pinsync tidy`).
+  (ESP32, ESP32-S3, ESP32-C3, STM32F103, RP2040): audit schematics against
+  firmware, detect MCU pin, STM32 Alternate-Function (AF) pinmux, and semantic
+  voltage-domain ERC hazards (input-only pins, strapping/USB-JTAG/PSRAM boot
+  traps, ADC2/Wi-Fi conflicts, 5V-to-3.3V overdrive & I2C pull-up rail
+  mismatch), generate compilable BSP & bring-up self-test firmware, emit
+  verified 10-grid-aligned JLCEDA Source API ECO writeback scripts, synthesize
+  clean 0-DRC schematics directly from firmware pin definitions (`pinsync
+  synth-sch`), and auto-tidy / relayout any existing JLCEDA schematic with
+  10-rule geometry audit gate + PMARS Refine auto-heal (`pinsync tidy` /
+  `pinsync audit-layout`).
 ---
 
 # PinSync-EDA Agent Skill
@@ -50,11 +53,11 @@ pinsync extract --source <path/to/project.eprj3> --out tmp/ir.json
 pinsync extract --live --project <project-name> --out tmp/ir.json
 ```
 
-### Step 3: Deterministic MCU Electrical Linting (G2)
+### Step 3: Deterministic MCU Electrical, AF Pinmux & Semantic Voltage-Domain Linting (G2)
 ```bash
-pinsync lint --source tmp/ir.json --wifi --format markdown
+pinsync lint --source tmp/ir.json --wifi --strict-power --format markdown
 ```
-Inspect every `ERROR`/`WARNING` finding and the dynamically computed `available_safe_gpios` pool.
+Supports **ESP32 / ESP32-S3 (`--octal-psram`) / ESP32-C3 / STM32F103C8T6 (AF + 5V-tolerant `FT` matrix) / RP2040**. Inspect every `ERROR`/`WARNING` finding and the dynamically computed `available_safe_gpios` pool.
 
 ### Step 4: Bidirectional Schematic <-> Firmware Diff (G3)
 ```bash
@@ -92,10 +95,10 @@ pinsync tidy --project <project-name> --page <sheet-name> --out tmp/tidy_out
 # Full two-row A4 modular auto-relayout (re-packs parts + rebuilds clean nets + 0-diff equivalence proof):
 pinsync tidy --project <project-name> --relayout --out tmp/relayout_out
 
-# Standalone read-only geometry & visual quality gate (frame overlap, A4 border/title-block clearance, NetLabel collisions, 0 DRC):
+# Standalone read-only 10-rule geometry & visual quality gate (frame overlap, A4 border/title-block clearance, NetLabel/attr/wire collisions, frame escapes, 0 DRC):
 pinsync audit-layout --project <project-name> --format markdown
 ```
-Both `synth-sch --apply-live` and `tidy` automatically enforce the dual electrical + geometry quality gate (`0 DRC` + `100%` outward label alignment + zero frame overlaps + A4 border/title-block clearance) before reporting `converged: true`.
+Both `synth-sch --apply-live` and `tidy` automatically enforce the 10-rule electrical + geometry quality gate and run up to 2 **PMARS Refine** auto-heal passes (dynamically tightening margins/gaps and re-verifying) before reporting `converged: true`.
 
 ### Step 8: Native Zero-Dependency Stdio MCP Server (`pinsync mcp`)
 Expose all 9 PinSync-EDA tools (`pinsync_doctor`, `pinsync_extract`, `pinsync_lint`, `pinsync_diff`, `pinsync_gen_bsp`, `pinsync_agent_fix`, `pinsync_synth_sch`, `pinsync_tidy`, `pinsync_audit_layout`) directly to any MCP-compatible host (Antigravity, Claude Code, Codex, Cursor, Trae) via:

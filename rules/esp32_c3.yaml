@@ -1,0 +1,68 @@
+# MCU Pin & Electrical Constraint Ruleset: ESP32-C3 (RISC-V Single-Core)
+mcu: esp32-c3
+family: esp32
+voltage_logic_v: 3.3
+adc_max_v: 3.3
+five_volt_tolerant_pins: []
+
+flash_reserved_pins:
+  - GPIO11
+  - GPIO12
+  - GPIO13
+  - GPIO14
+  - GPIO15
+  - GPIO16
+  - GPIO17
+
+input_only_pins: []
+
+strapping_pins:
+  GPIO2:
+    boot_requirement: "Must be HIGH at boot for normal SPI Flash boot"
+    severity: ERROR
+  GPIO8:
+    boot_requirement: "Must be HIGH during serial download and normal ROM boot logging"
+    severity: WARNING
+  GPIO9:
+    boot_requirement: "HIGH for normal SPI boot (LOW enters download mode)"
+    severity: WARNING
+
+usb_jtag_pins:
+  GPIO18:
+    signal: USB_D-
+    note: "Native USB Serial/JTAG D-; repurposing disables onboard USB flashing/debugging"
+  GPIO19:
+    signal: USB_D+
+    note: "Native USB Serial/JTAG D+; repurposing disables onboard USB flashing/debugging"
+
+adc1_pins:
+  - GPIO0
+  - GPIO1
+  - GPIO2
+  - GPIO3
+  - GPIO4
+
+adc2_pins:
+  - GPIO5
+
+safe_general_gpio:
+  - GPIO0
+  - GPIO1
+  - GPIO3
+  - GPIO4
+  - GPIO5
+  - GPIO6
+  - GPIO7
+  - GPIO10
+  - GPIO20
+  - GPIO21
+
+bus_rules:
+  i2c:
+    requires_pullup: true
+    recommended_pullup_ohm: [2200, 10000]
+    forbid_input_only: true
+  spi:
+    forbid_input_only_signals: [SCK, CLK, MOSI, CS, SS]
+  i2s:
+    forbid_input_only_signals: [BCLK, LRC, LRCLK, WS, DIN, DOUT]

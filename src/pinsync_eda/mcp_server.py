@@ -62,7 +62,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
     },
     {
         "name": "pinsync_lint",
-        "description": "Run deterministic MCU pin & electrical constraint checks (ESP32, STM32F103, RP2040): input-only output misuse, strapping boot traps, flash pin conflicts, ADC2/Wi-Fi conflicts, missing I2C pull-ups.",
+        "description": "Run deterministic MCU pin, STM32 Alternate-Function (AF) pinmux, and semantic voltage-domain ERC checks (ESP32, ESP32-S3, ESP32-C3, STM32F103, RP2040): input-only output misuse, strapping/USB-JTAG/PSRAM traps, ADC2/Wi-Fi conflicts, STM32 AF illegal/mixed remap pins, 5V-to-3.3V overdrive & pull-up rail mismatch, and missing I2C pull-ups.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -71,9 +71,11 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                 "session": {"type": "string"},
                 "project": {"type": "string"},
                 "page": {"type": "string"},
-                "mcu": {"type": "string", "description": "Target MCU ruleset: esp32-wroom-32, stm32f103c8t6, or rp2040"},
+                "mcu": {"type": "string", "description": "Target MCU ruleset: esp32-wroom-32, esp32-s3, esp32-c3, stm32f103c8t6, or rp2040"},
                 "wifi": {"type": "boolean", "description": "Treat Wi-Fi/BLE as active (escalates ESP32 ADC2 usage to ERROR)"},
                 "strict_i2c": {"type": "boolean", "description": "Require explicit I2C pull-up resistors even for breakout modules"},
+                "octal_psram": {"type": "boolean", "description": "Escalate ESP32-S3 Octal PSRAM GPIO33-37 usage to ERROR"},
+                "strict_power": {"type": "boolean", "description": "Require MCU VDD decoupling capacitor to GND"},
             },
         },
     },
@@ -262,6 +264,8 @@ def dispatch_tool(name: str, arguments: dict[str, Any] | None = None) -> dict[st
             mcu=args.get("mcu"),
             wifi_enabled=bool(args.get("wifi", False)),
             strict_i2c_pullup=bool(args.get("strict_i2c", False)),
+            octal_psram=bool(args.get("octal_psram", False)),
+            strict_power=bool(args.get("strict_power", False)),
         )
         return result.to_dict()
 
