@@ -467,6 +467,8 @@ def tidy_live_schematic(
                 labels_desired=int(val.get("labelsDesired", 0)),
                 labels_aligned=int(val.get("labelsAligned", 0)),
                 drc_count=int(val.get("afterDrcCount", -1)),
+                drc_warning_count=live_probe.drc_warning_count,
+                drc_warnings=[v.details for v in live_probe.violations if v.code == "DRC_WARNING"],
                 text_collisions=[v.details for v in live_probe.violations if v.code == "TEXT_COLLISION_DETECTED"],
                 netlabel_overlaps=[v.details for v in live_probe.violations if v.code == "NETLABEL_TEXT_OVERLAP"],
                 attr_collisions=[v.details for v in live_probe.violations if v.code == "COMPONENT_ATTR_COLLISION"],

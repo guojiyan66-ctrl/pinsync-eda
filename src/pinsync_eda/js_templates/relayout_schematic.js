@@ -220,71 +220,76 @@ for (const [des, pid] of partIdByDes.entries()) {
   }
 }
 
+// STAGE 1 (100% Source API): Sync all Source parts/wires/labels, then relocate colliding component attributes
+// strictly BEFORE any Canvas API writes (`SCH_PrimitiveAttribute.modify`, frames) so Source-to-Canvas sync
+// NEVER resets outward `alignMode` back to 3!
 await eda.sch_Document.waitForAllDocsConsistent({ timeoutMs: 12000 });
+const attrPass = await repositionCollidingComponentAttributes(RELAYOUT_PLAN.modules);
+if (attrPass.count > 0) {
+  await eda.sch_Document.waitForAllDocsConsistent({ timeoutMs: 12000 });
+}
+
+// STAGE 2 (100% Canvas API — zero Source API calls below this line!):
 let labelsAligned = 0;
 if (desiredAligns.length > 0) {
   const gap = Number(DRAFTING.netLabelAnchorGap ?? 4);
   const used = new Set();
   const pendingTargets = desiredAligns.map(t => ({ ...t, _done: false }));
-  for (let attempt = 0; attempt < 3; attempt += 1) {
-    const allNl = (await eda.sch_PrimitiveAttribute.getAll()) || [];
-    const curParts = (await eda.sch_PrimitiveComponent.getAll('part')) || [];
-    const curFlags = (await eda.sch_PrimitiveComponent.getAll('netflag')) || [];
-    const curPartIds = new Set(curParts.map(p => p.getState_PrimitiveId()));
-    const curFlagIds = new Set(curFlags.map(f => f.getState_PrimitiveId()));
-    const standaloneNl = allNl.filter(a => {
-      const pid = typeof a.getState_ParentPrimitiveId === 'function' ? a.getState_ParentPrimitiveId() : null;
-      return (!pid || (!curPartIds.has(pid) && !curFlagIds.has(pid))) && String(a.getState_Key() || '').toLowerCase() === 'name';
-    });
-    for (const t of pendingTargets) {
-      if (t._done) continue;
-      let m = null;
-      if (t.parentId) {
-        m = standaloneNl.find(a =>
-          !used.has(a.getState_PrimitiveId()) &&
-          typeof a.getState_ParentPrimitiveId === 'function' &&
-          String(a.getState_ParentPrimitiveId() || '') === t.parentId
-        );
-      }
-      if (!m) {
-        m = standaloneNl.find(a =>
-          !used.has(a.getState_PrimitiveId()) &&
-          String(a.getState_Value() || '') === t.net &&
-          Math.hypot(Number(a.getState_X()) - t.x, Number(a.getState_Y()) - t.y) <= 15
-        );
-      }
-      if (m) {
-        used.add(m.getState_PrimitiveId());
-        t._done = true;
-        const dx = (t.alignMode === 7 || t.alignMode === 8 || t.alignMode === 9) ? -gap : gap;
-        await eda.sch_PrimitiveAttribute.modify(m.getState_PrimitiveId(), { x: t.x + dx, y: t.y, alignMode: t.alignMode });
-        labelsAligned += 1;
-      }
+  const allNl = (await eda.sch_PrimitiveAttribute.getAll()) || [];
+  const curParts = (await eda.sch_PrimitiveComponent.getAll('part')) || [];
+  const curFlags = (await eda.sch_PrimitiveComponent.getAll('netflag')) || [];
+  const curPartIds = new Set(curParts.map(p => p.getState_PrimitiveId()));
+  const curFlagIds = new Set(curFlags.map(f => f.getState_PrimitiveId()));
+  const standaloneNl = allNl.filter(a => {
+    const pid = typeof a.getState_ParentPrimitiveId === 'function' ? a.getState_ParentPrimitiveId() : null;
+    return (!pid || (!curPartIds.has(pid) && !curFlagIds.has(pid))) && String(a.getState_Key() || '').toLowerCase() === 'name';
+  });
+  for (const t of pendingTargets) {
+    let m = null;
+    if (t.parentId) {
+      m = standaloneNl.find(a =>
+        !used.has(a.getState_PrimitiveId()) &&
+        typeof a.getState_ParentPrimitiveId === 'function' &&
+        String(a.getState_ParentPrimitiveId() || '') === t.parentId
+      );
     }
-    if (pendingTargets.every(t => t._done)) break;
-    await eda.sch_Document.save();
-    await eda.sch_Document.waitForAllDocsConsistent({ timeoutMs: 12000 });
+    if (!m) {
+      m = standaloneNl.find(a =>
+        !used.has(a.getState_PrimitiveId()) &&
+        String(a.getState_Value() || '') === t.net &&
+        Math.hypot(Number(a.getState_X()) - t.x, Number(a.getState_Y()) - t.y) <= 15
+      );
+    }
+    if (m) {
+      used.add(m.getState_PrimitiveId());
+      t._done = true;
+      const dx = (t.alignMode === 7 || t.alignMode === 8 || t.alignMode === 9) ? -gap : gap;
+      await eda.sch_PrimitiveAttribute.modify(m.getState_PrimitiveId(), { x: t.x + dx, y: t.y, alignMode: t.alignMode });
+      labelsAligned += 1;
+    }
   }
-  await eda.sch_Document.waitForAllDocsConsistent({ timeoutMs: 12000 });
 }
 
-const attrPass = await repositionCollidingComponentAttributes(RELAYOUT_PLAN.modules);
-if (attrPass.count > 0) {
-  await eda.sch_Document.waitForAllDocsConsistent({ timeoutMs: 12000 });
-}
 const framePass = await drawModularCircuitFrames(RELAYOUT_PLAN.modules);
 
 await eda.sch_Document.save();
 const consistent = { ok: true, postCanvasSave: true };
 const afterDrc = await eda.sch_Drc.check(true, false, true);
+const beforeDrcList = Array.isArray(beforeDrc) ? beforeDrc : [];
+const afterDrcList = Array.isArray(afterDrc) ? afterDrc : [];
+const beforeDrcErrors = beforeDrcList.filter(item => String((item && item.type) || 'error').toLowerCase() !== 'warn');
+const afterDrcErrors = afterDrcList.filter(item => String((item && item.type) || 'error').toLowerCase() !== 'warn');
+const afterDrcWarnings = afterDrcList.filter(item => String((item && item.type) || '').toLowerCase() === 'warn');
 const afterPngB64 = await exportPngB64('pinsync_relayout_after');
 
 return {
   ok: true,
   projectName: projInfo.friendlyName || projInfo.name,
   pageName: page.name,
-  beforeDrcCount: Array.isArray(beforeDrc) ? beforeDrc.length : -1,
-  afterDrcCount: Array.isArray(afterDrc) ? afterDrc.length : -1,
+  beforeDrcCount: Array.isArray(beforeDrc) ? beforeDrcErrors.length : -1,
+  afterDrcCount: Array.isArray(afterDrc) ? afterDrcErrors.length : -1,
+  afterDrcWarningCount: Array.isArray(afterDrc) ? afterDrcWarnings.length : 0,
+  afterDrcWarnings: afterDrcWarnings.slice(0, 10),
   afterDrc,
   consistent,
   wiresCleaned: wiresRebuilt,

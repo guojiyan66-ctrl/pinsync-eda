@@ -423,6 +423,9 @@ for (const ps of pinShafts) {
 }
 
 const drc = await eda.sch_Drc.check(true, false, true);
+const drcList = Array.isArray(drc) ? drc : [];
+const drcErrors = drcList.filter(item => String((item && item.type) || 'error').toLowerCase() !== 'warn');
+const drcWarnings = drcList.filter(item => String((item && item.type) || '').toLowerCase() === 'warn');
 return {
   ok: true,
   projectName: projInfo.friendlyName || projInfo.name || '',
@@ -435,5 +438,8 @@ return {
   frameEscapes,
   attrFrameEscapes,
   wirePinOverlaps,
-  drcCount: Array.isArray(drc) ? drc.length : -1,
+  drcCount: Array.isArray(drc) ? drcErrors.length : -1,
+  drcWarningCount: Array.isArray(drc) ? drcWarnings.length : 0,
+  drcWarnings: drcWarnings.slice(0, 10),
+  drcRawCount: Array.isArray(drc) ? drcList.length : -1,
 };

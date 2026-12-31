@@ -760,11 +760,20 @@ for (const w of wires) {
   }
 }
 
-// Phase 1b: Apply outward alignMode (RIGHT_MIDDLE=8 / LEFT_MIDDLE=2) + outward child text gap (netlabel_anchor_gap=4)
-// so neither the green wire nor the gray connection dot ever overlaps blue NetLabel characters!
+// STAGE 1 (100% Source API): Sync all Source wire/label writes, then relocate colliding component attributes
+// strictly BEFORE any Canvas API writes (`SCH_PrimitiveAttribute.modify`, frames) so Source-to-Canvas sync
+// NEVER resets outward `alignMode` back to 3!
 if (wiresCleaned > 0 || desiredNetLabelAligns.length > 0) {
   await eda.sch_Document.waitForAllDocsConsistent({ timeoutMs: 60000 });
 }
+
+const attrPass = await repositionCollidingComponentAttributes();
+if (attrPass.count > 0) {
+  await eda.sch_Document.waitForAllDocsConsistent({ timeoutMs: 60000 });
+}
+
+// STAGE 2 (100% Canvas API — zero Source API calls below this line!):
+// 2a. Apply outward alignMode (RIGHT_MIDDLE=8 / LEFT_MIDDLE=2) + outward child text gap (netlabel_anchor_gap=4)
 let labelsAligned = 0;
 if (desiredNetLabelAligns.length > 0) {
   const refreshedAttrs = (await eda.sch_PrimitiveAttribute.getAll()) || [];
@@ -803,38 +812,35 @@ if (desiredNetLabelAligns.length > 0) {
       }
     }
   }
-  if (labelsAligned > 0) {
-    await eda.sch_Document.waitForAllDocsConsistent({ timeoutMs: 60000 });
-  }
 }
 
-// Phase 2: Relocate any component Designator/Name/Value or Power NetFlag Name
-// that collides with wires, pin leads, component bodies, flags, or outward-aligned NetLabels.
-const attrPass = await repositionCollidingComponentAttributes();
-if (attrPass.count > 0) {
-  await eda.sch_Document.waitForAllDocsConsistent({ timeoutMs: 60000 });
-}
-
-// Phase 3: Classify circuit modules by function, enclose each module in a dashed border frame,
+// 2b. Classify circuit modules by function, enclose each module in a dashed border frame,
 // and add a bold section title above its top-left corner (100% idempotent, 0 electrical impact).
-// Always runs AFTER waitForAllDocsConsistent so Source-to-Canvas sync never wipes canvas frames.
 const framePass = await drawModularCircuitFrames();
 
 await eda.sch_Document.save();
 const consistent = { ok: true, postCanvasSave: true };
 const afterDrc = await eda.sch_Drc.check(true, false, true);
+const beforeDrcList = Array.isArray(beforeDrc) ? beforeDrc : [];
+const afterDrcList = Array.isArray(afterDrc) ? afterDrc : [];
+const beforeDrcErrors = beforeDrcList.filter(item => String((item && item.type) || 'error').toLowerCase() !== 'warn');
+const afterDrcErrors = afterDrcList.filter(item => String((item && item.type) || 'error').toLowerCase() !== 'warn');
+const afterDrcWarnings = afterDrcList.filter(item => String((item && item.type) || '').toLowerCase() === 'warn');
 const afterPngB64 = await exportPngB64('pinsync_tidy_after');
 
 return {
   ok: true,
   projectName: projInfo.friendlyName || projInfo.name,
-  beforeDrcCount: Array.isArray(beforeDrc) ? beforeDrc.length : -1,
-  afterDrcCount: Array.isArray(afterDrc) ? afterDrc.length : -1,
+  beforeDrcCount: Array.isArray(beforeDrc) ? beforeDrcErrors.length : -1,
+  afterDrcCount: Array.isArray(afterDrc) ? afterDrcErrors.length : -1,
+  afterDrcWarningCount: Array.isArray(afterDrc) ? afterDrcWarnings.length : 0,
+  afterDrcWarnings: afterDrcWarnings.slice(0, 10),
   afterDrc,
   consistent,
   wiresCleaned,
   stubsResized,
   labelsEscaped,
+  labelsDesired: desiredNetLabelAligns.length,
   labelsAligned,
   attrsRepositioned: attrPass.count,
   repositionedAttrs: attrPass.moved,

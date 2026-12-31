@@ -963,6 +963,9 @@ const framePass = await drawModularCircuitFrames(explicitModuleGroups);
 await eda.sch_Document.save();
 const consistent = { ok: true, postCanvasSave: true };
 const drc = await eda.sch_Drc.check(true, false, true);
+const drcList = Array.isArray(drc) ? drc : [];
+const drcErrors = drcList.filter(item => String((item && item.type) || 'error').toLowerCase() !== 'warn');
+const drcWarnings = drcList.filter(item => String((item && item.type) || '').toLowerCase() === 'warn');
 
 let pngB64 = '';
 if (SPEC.capturePng !== false) {
@@ -988,7 +991,9 @@ return {
   schematicName: sch.name,
   pageName: page.name,
   consistent,
-  drcCount: Array.isArray(drc) ? drc.length : -1,
+  drcCount: Array.isArray(drc) ? drcErrors.length : -1,
+  drcWarningCount: Array.isArray(drc) ? drcWarnings.length : 0,
+  drcWarnings: drcWarnings.slice(0, 10),
   drc,
   frameCount: framePass && Array.isArray(framePass.modules) ? framePass.modules.length : 0,
   frames: framePass ? framePass.modules : [],

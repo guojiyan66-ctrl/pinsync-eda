@@ -66,6 +66,7 @@ class LayoutAuditReport:
     labels_desired: int = 0
     labels_aligned: int = 0
     drc_count: int | None = None
+    drc_warning_count: int = 0
     text_collision_count: int = 0
     netlabel_overlap_count: int = 0
     attr_collision_count: int = 0
@@ -84,7 +85,8 @@ class LayoutAuditReport:
             f"## PinSync-EDA Geometry Audit Gate — {status}",
             f"- **Project**: `{self.project_name or 'N/A'}` (Page: `{self.page_name or 'P1'}`)",
             (
-                f"- **Frames Checked**: {self.frame_count} | **DRC**: {self.drc_count if self.drc_count is not None else 'N/A'} | "
+                f"- **Frames Checked**: {self.frame_count} | **DRC Errors**: {self.drc_count if self.drc_count is not None else 'N/A'} | "
+                f"**DRC Warnings**: {self.drc_warning_count} | "
                 f"**Label/Body Collisions**: {self.text_collision_count} | **Label/Label Overlaps**: {self.netlabel_overlap_count} | "
                 f"**Attr Collisions**: {self.attr_collision_count} | **NetFlag Collisions**: {self.netflag_collision_count} | "
                 f"**Frame Escapes**: {self.frame_escape_count} | **Attr Frame Escapes**: {self.attr_frame_escape_count} | "
@@ -131,6 +133,8 @@ def audit_schematic_geometry(
     labels_desired: int = 0,
     labels_aligned: int = 0,
     drc_count: int | None = None,
+    drc_warning_count: int = 0,
+    drc_warnings: list[dict[str, Any]] | None = None,
     text_collisions: list[dict[str, Any]] | None = None,
     netlabel_overlaps: list[dict[str, Any]] | None = None,
     attr_collisions: list[dict[str, Any]] | None = None,
@@ -337,14 +341,39 @@ def audit_schematic_geometry(
             )
         )
 
-    # 5. Electrical DRC count
+    # 5. Electrical DRC errors (0-tolerance) vs non-electrical BOM/attribute warnings (e.g. ATTRMATCHCODE)
     if drc_count is not None and drc_count > 0:
         violations.append(
             LayoutViolation(
                 code="DRC_NON_ZERO",
                 severity="ERROR",
-                message=f"JLCEDA schematic DRC reported {drc_count} violation(s); expected 0.",
+                message=f"JLCEDA schematic DRC reported {drc_count} electrical error(s); expected 0.",
                 details={"drcCount": drc_count},
+            )
+        )
+    warn_items = list(drc_warnings or [])
+    effective_drc_warns = max(int(drc_warning_count or 0), len(warn_items))
+    if warn_items:
+        for w in warn_items:
+            rule = str(w.get("rule") or w.get("code") or "DRC_WARN")
+            prims = w.get("primitives") or []
+            prim_names = ", ".join(str(p.get("name") or "") for p in prims[:6] if isinstance(p, dict))
+            suffix = f" ({prim_names})" if prim_names else ""
+            violations.append(
+                LayoutViolation(
+                    code="DRC_WARNING",
+                    severity="WARNING",
+                    message=f"JLCEDA non-electrical DRC warning '{rule}'{suffix}.",
+                    details=w,
+                )
+            )
+    elif effective_drc_warns > 0:
+        violations.append(
+            LayoutViolation(
+                code="DRC_WARNING",
+                severity="WARNING",
+                message=f"JLCEDA reported {effective_drc_warns} non-electrical DRC warning(s).",
+                details={"drcWarningCount": effective_drc_warns},
             )
         )
 
@@ -360,6 +389,7 @@ def audit_schematic_geometry(
         labels_desired=labels_desired,
         labels_aligned=labels_aligned,
         drc_count=drc_count,
+        drc_warning_count=effective_drc_warns,
         text_collision_count=len(collisions),
         netlabel_overlap_count=len(nl_overlaps),
         attr_collision_count=len(attr_cols),
@@ -478,6 +508,8 @@ def audit_live_schematic(
     return audit_schematic_geometry(
         frames=val.get("frames") or [],
         drc_count=int(val.get("drcCount", -1)),
+        drc_warning_count=int(val.get("drcWarningCount", 0)),
+        drc_warnings=val.get("drcWarnings") or [],
         text_collisions=val.get("textCollisions") or [],
         netlabel_overlaps=val.get("netlabelOverlaps") or [],
         attr_collisions=val.get("attrCollisions") or [],

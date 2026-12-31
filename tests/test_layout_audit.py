@@ -123,6 +123,30 @@ class TestLayoutAuditGate(unittest.TestCase):
         self.assertIn("WIRE_PIN_OVERLAP", codes)
         self.assertIn("Wire/Pin Overlaps**: 1", rep.to_markdown())
 
+    def test_drc_warnings_do_not_fail_gate_while_electrical_errors_do(self) -> None:
+        rep_warn = audit_schematic_geometry(
+            frames=[{"title": "1. Baseboard", "minX": 45, "minY": 215, "maxX": 450, "maxY": 790}],
+            drc_count=0,
+            drc_warning_count=1,
+            drc_warnings=[{"type": "warn", "rule": "ATTRMATCHCODE", "primitives": [{"name": "J2($1I163)"}]}],
+        )
+        self.assertTrue(rep_warn.passed, msg=rep_warn.to_markdown())
+        self.assertEqual(rep_warn.error_count, 0)
+        self.assertEqual(rep_warn.warning_count, 1)
+        self.assertEqual(rep_warn.drc_warning_count, 1)
+        self.assertEqual(rep_warn.violations[0].code, "DRC_WARNING")
+        self.assertEqual(rep_warn.violations[0].severity, "WARNING")
+        self.assertIn("ATTRMATCHCODE", rep_warn.violations[0].message)
+
+        rep_err = audit_schematic_geometry(
+            frames=[{"title": "1. Baseboard", "minX": 45, "minY": 215, "maxX": 450, "maxY": 790}],
+            drc_count=1,
+            drc_warning_count=1,
+        )
+        self.assertFalse(rep_err.passed)
+        self.assertEqual(rep_err.error_count, 1)
+        self.assertEqual(rep_err.warning_count, 1)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1757,6 +1757,8 @@ def synthesize_schematic_from_firmware(
                     labels_desired=report.labels_desired,
                     labels_aligned=report.labels_aligned,
                     drc_count=report.live_drc_count,
+                    drc_warning_count=live_probe.drc_warning_count,
+                    drc_warnings=[v.details for v in live_probe.violations if v.code == "DRC_WARNING"],
                     text_collisions=[v.details for v in live_probe.violations if v.code == "TEXT_COLLISION_DETECTED"],
                     netlabel_overlaps=[v.details for v in live_probe.violations if v.code == "NETLABEL_TEXT_OVERLAP"],
                     attr_collisions=[v.details for v in live_probe.violations if v.code == "COMPONENT_ATTR_COLLISION"],

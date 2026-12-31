@@ -107,6 +107,15 @@ class TestJsTemplateArchitecture(unittest.TestCase):
         self.assertIn("dmt_Board.getAllBoardsInfo", synth_raw)
         self.assertIn("(!boards || boards.length === 0)", synth_raw)
 
+        # Stage-1-Source -> Stage-2-Canvas law across all 3 schematic writers:
+        # Source-API repositionCollidingComponentAttributes() MUST execute strictly BEFORE Canvas-API sch_PrimitiveAttribute.modify()
+        for rel in ("synth_schematic.js", "tidy_schematic.js", "relayout_schematic.js"):
+            raw = load_raw_js_template(rel)
+            idx_attr = raw.find("repositionCollidingComponentAttributes(")
+            idx_mod = raw.find("sch_PrimitiveAttribute.modify(")
+            self.assertGreater(idx_attr, 0, msg=f"Missing repositionCollidingComponentAttributes call in {rel}")
+            self.assertGreater(idx_mod, idx_attr, msg=f"Stage-1->Stage-2 violation in {rel}: alignMode modify before Source attr clearance")
+
     def test_all_rendered_generators_have_zero_unresolved_tokens_and_valid_js(self) -> None:
         # 1. live_probe.js & live_extract.js
         probe_js = render_js_template("live_probe.js")
