@@ -1,0 +1,197 @@
+# Declarative JLCPCB / LCSC Parts Catalog for PinSync-EDA (`synth-sch` & `search-part`)
+# Prefer JLCPCB Basic Parts to avoid SMT extended-part setup fees whenever available.
+catalog_version: "1.1"
+
+parts:
+  ESP32_WROOM_32E:
+    lcsc: C701341
+    value: ESP32-WROOM-32E
+    footprint: MODULE-SMD_ESP32-WROOM-32E
+    category: mcu
+    jlcpcb_basic: false
+    description: Espressif ESP32-WROOM-32E Wi-Fi/BLE MCU module (4MB Flash)
+  ESP32_S3_WROOM_1:
+    lcsc: C2913202
+    value: ESP32-S3-WROOM-1-N16R8
+    footprint: MODULE-SMD_ESP32-S3-WROOM-1
+    category: mcu
+    jlcpcb_basic: false
+    description: Espressif ESP32-S3 dual-core MCU module (16MB Flash + 8MB Octal PSRAM)
+  ESP32_C3_MINI_1:
+    lcsc: C2838502
+    value: ESP32-C3-MINI-1-N4
+    footprint: MODULE-SMD_ESP32-C3-MINI-1
+    category: mcu
+    jlcpcb_basic: false
+    description: Espressif ESP32-C3 RISC-V Wi-Fi/BLE MCU module (4MB Flash)
+  STM32F103C8T6:
+    lcsc: C8734
+    value: STM32F103C8T6
+    footprint: LQFP-48
+    category: mcu
+    jlcpcb_basic: true
+    description: STMicroelectronics ARM Cortex-M3 72MHz 64KB Flash MCU
+  RP2040:
+    lcsc: C2040
+    value: RP2040
+    footprint: QFN-56
+    category: mcu
+    jlcpcb_basic: true
+    description: Raspberry Pi Dual Cortex-M0+ MCU
+
+  # Power Tree & Regulation (USB-C 5V -> 3.3V LDO)
+  USB_C_16P:
+    lcsc: C2765186
+    value: TYPE-C-16P
+    footprint: USB-C-SMD_TYPE-C-16PIN-2MD-073
+    category: connector
+    jlcpcb_basic: false
+    description: 16-pin USB Type-C receptacle (verified 0-DRC on JLCEDA Pro v4.1.148)
+  LDO_AMS1117_3V3:
+    lcsc: C6186
+    value: AMS1117-3.3
+    footprint: SOT-223
+    category: power
+    jlcpcb_basic: true
+    description: 3.3V 1A Fixed Low-Dropout Linear Voltage Regulator (JLCPCB Basic Part)
+
+  # Clock & External QSPI Flash (STM32 / RP2040 Production Minimum System)
+  XTAL_8MHZ_3225:
+    lcsc: C115962
+    value: 8MHz
+    footprint: SMD-3225_4P
+    category: crystal
+    jlcpcb_basic: true
+    description: YXC 8MHz 20pF 10ppm SMD3225-4P crystal for STM32 HSE
+  XTAL_12MHZ_3225:
+    lcsc: C9002
+    value: 12MHz
+    footprint: SMD-3225_4P
+    category: crystal
+    jlcpcb_basic: true
+    description: YXC 12MHz 20pF 10ppm SMD3225-4P crystal for RP2040/USB clock
+  FLASH_W25Q128:
+    lcsc: C97521
+    value: W25Q128JVSIQ
+    footprint: SOIC-8_208mil
+    category: memory
+    jlcpcb_basic: true
+    description: Winbond 128Mbit (16MB) QSPI NOR Flash for RP2040 boot
+
+  # Capacitors (0805 Basic Parts)
+  CAP_22PF_0805:
+    lcsc: C1804
+    value: 22pF
+    footprint: C0805
+    category: capacitor
+    jlcpcb_basic: true
+    description: 22pF 50V C0G 0805 crystal load capacitor
+  CAP_100NF_0805:
+    lcsc: C49678
+    value: 100nF
+    footprint: C0805
+    category: capacitor
+    jlcpcb_basic: true
+    description: 100nF 50V X7R 0805 ceramic decoupling capacitor
+  CAP_10UF_0805:
+    lcsc: C15850
+    value: 10uF
+    footprint: C0805
+    category: capacitor
+    jlcpcb_basic: true
+    description: 10uF 25V X5R 0805 bulk decoupling capacitor
+  CAP_22UF_0805:
+    lcsc: C45783
+    value: 22uF
+    footprint: C0805
+    category: capacitor
+    jlcpcb_basic: true
+    description: 22uF 16V X5R 0805 LDO output filter capacitor
+
+  # Resistors (0805 1% Basic Parts)
+  RES_1K_0805:
+    lcsc: C17513
+    value: 1kOhm
+    footprint: R0805
+    category: resistor
+    jlcpcb_basic: true
+    description: 1kOhm 1% 0805 thick-film resistor (LED/base/crystal damping)
+  RES_4K7_0805:
+    lcsc: C17673
+    value: 4.7kOhm
+    footprint: R0805
+    category: resistor
+    jlcpcb_basic: true
+    description: 4.7kOhm 1% 0805 thick-film resistor (I2C pull-up)
+  RES_5K1_0805:
+    lcsc: C27834
+    value: 5.1kOhm
+    footprint: R0805
+    category: resistor
+    jlcpcb_basic: true
+    description: 5.1kOhm 1% 0805 thick-film resistor (USB-C CC1/CC2 sink pull-down)
+  RES_10K_0805:
+    lcsc: C17414
+    value: 10kOhm
+    footprint: R0805
+    category: resistor
+    jlcpcb_basic: true
+    description: 10kOhm 1% 0805 thick-film resistor (Reset/BOOT0 pull-up/down)
+  RES_100K_0805:
+    lcsc: C149504
+    value: 100kOhm
+    footprint: R0805
+    category: resistor
+    jlcpcb_basic: true
+    description: 100kOhm 1% 0805 thick-film resistor (Battery ADC voltage divider)
+
+  # Discrete Active, Sensors & Pin Headers
+  LED_RED_0805:
+    lcsc: C84256
+    value: Red LED
+    footprint: LED0805
+    category: led
+    jlcpcb_basic: true
+    description: 0805 Red status indicator LED
+  NPN_S8050:
+    lcsc: C2146
+    value: S8050
+    footprint: SOT-23
+    category: transistor
+    jlcpcb_basic: true
+    description: S8050 NPN 500mA SOT-23 low-side driver transistor
+  DIODE_SS14:
+    lcsc: C2480
+    value: SS14
+    footprint: SMA
+    category: diode
+    jlcpcb_basic: true
+    description: SS14 40V 1A SMA Schottky flyback protection diode
+  BME280:
+    lcsc: C92489
+    value: BME280
+    footprint: LGA-8
+    category: sensor
+    jlcpcb_basic: false
+    description: Bosch BME280 I2C/SPI temperature, humidity, and pressure sensor
+  HDR_2P:
+    lcsc: C131337
+    value: 2P
+    footprint: HDR-TH_2P
+    category: connector
+    jlcpcb_basic: false
+    description: 2-pin 2.54mm through-hole header
+  HDR_4P:
+    lcsc: C9900236824
+    value: 4P
+    footprint: HDR-TH_4P
+    category: connector
+    jlcpcb_basic: false
+    description: 4-pin 2.54mm through-hole header (I2C/OLED/SWD/EC11)
+  HDR_6P:
+    lcsc: C9900021383
+    value: 6P
+    footprint: HDR-TH_6P
+    category: connector
+    jlcpcb_basic: false
+    description: 6-pin 2.54mm through-hole header (SPI/I2S)

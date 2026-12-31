@@ -30,6 +30,7 @@ from pinsync_eda.extractors.lceda_cli import _run_cli, detect_eda_binary
 from pinsync_eda.ir import HardwareIR
 from pinsync_eda.layout_audit import audit_live_schematic
 from pinsync_eda.linter import lint_hardware_ir
+from pinsync_eda.rules_loader import search_lcsc_catalog
 from pinsync_eda.sch_diff import diff_schematics
 from pinsync_eda.synth_sch import synthesize_schematic_from_firmware
 from pinsync_eda.tidy_sch import tidy_live_schematic
@@ -152,9 +153,12 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                 "pio_env": {"type": "string", "description": "Optional PlatformIO [env:<name>] for build_flags"},
                 "out": {"type": "string", "description": "Output directory for IR, builder JS, and report"},
                 "name": {"type": "string", "description": "Optional project name"},
-                "mcu": {"type": "string", "description": "Optional MCU override (esp32-wroom-32, stm32f103c8t6, rp2040)"},
+                "mcu": {"type": "string", "description": "Optional MCU override (esp32-wroom-32, esp32-s3, esp32-c3, stm32f103c8t6, rp2040)"},
                 "wifi": {"type": "boolean"},
                 "auto_fix_pins": {"type": "boolean", "description": "Auto-remap unsafe firmware GPIOs (default true)"},
+                "with_power": {"type": "boolean", "description": "Include USB-C 16P + 5.1k CC + AMS1117-3.3 5V->3.3V power tree"},
+                "with_clock": {"type": "boolean", "description": "Include STM32 8MHz crystal or RP2040 12MHz crystal + W25Q128 QSPI Flash"},
+                "board_ready": {"type": "boolean", "description": "Enable full manufacturable minimum system (with_power + with_clock)"},
                 "apply_live": {"type": "boolean", "description": "Execute directly in running JLCEDA Pro and verify 0 DRC"},
                 "session": {"type": "string"},
                 "project": {"type": "string"},
@@ -211,6 +215,18 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                 "strict_power": {"type": "boolean"},
             },
             "required": ["before"],
+        },
+    },
+    {
+        "name": "pinsync_search_part",
+        "description": "Search PinSync-EDA declarative JLCPCB/LCSC parts catalog (`rules/lcsc_parts.yaml`) by keyword, LCSC ID, category, or JLCPCB Basic Part status.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "query": {"type": "string", "description": "Keyword, value, footprint, or LCSC ID (e.g. 'AMS1117', 'crystal', 'C6186')"},
+                "category": {"type": "string", "description": "Optional category filter (mcu, power, crystal, memory, capacitor, resistor, sensor, connector)"},
+                "basic_only": {"type": "boolean", "description": "Return only JLCPCB Basic Parts (no SMT setup fee)"},
+            },
         },
     },
 ]
@@ -375,6 +391,11 @@ def dispatch_tool(name: str, arguments: dict[str, Any] | None = None) -> dict[st
             mcu=args.get("mcu"),
             wifi_enabled=bool(args.get("wifi", False)),
             auto_fix_pins=bool(args.get("auto_fix_pins", True)),
+            with_power=bool(args.get("with_power", False)),
+            with_clock=bool(args.get("with_clock", False)),
+            board_ready=bool(args.get("board_ready", False)),
+            defines=args.get("defines"),
+            pio_env=args.get("pio_env"),
             apply_live=bool(args.get("apply_live", False)),
             session_id=args.get("session"),
             project_hint=args.get("project"),
@@ -427,6 +448,14 @@ def dispatch_tool(name: str, arguments: dict[str, Any] | None = None) -> dict[st
             pio_env=args.get("pio_env"),
         )
         return report.to_dict()
+
+    if name == "pinsync_search_part":
+        matches = search_lcsc_catalog(
+            str(args.get("query", "")),
+            category=args.get("category"),
+            basic_only=bool(args.get("basic_only", False)),
+        )
+        return {"query": str(args.get("query", "")), "count": len(matches), "parts": matches}
 
     raise ValueError(f"Unknown PinSync MCP tool: {name}")
 

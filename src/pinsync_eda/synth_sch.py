@@ -36,21 +36,31 @@ from pinsync_eda.layout_audit import (
     plan_geometry_refinement,
 )
 from pinsync_eda.linter import lint_hardware_ir
-from pinsync_eda.rules_loader import get_drafting_params, load_mcu_rules
+from pinsync_eda.rules_loader import get_drafting_params, get_lcsc_part_map, load_mcu_rules
 from pinsync_eda.tidy_sch import (
     build_attribute_clearance_js_snippet,
     build_module_framing_js_snippet,
 )
 
-# Verified LCSC Basic / Standard parts (tested on JLCEDA Pro v4.1.148)
-LCSC_PARTS = {
+# Fallback LCSC Basic/Standard parts; dynamically overridden by declarative `rules/lcsc_parts.yaml`
+_DEFAULT_LCSC_PARTS = {
     "ESP32_WROOM_32E": "C701341",
+    "ESP32_S3_WROOM_1": "C2913202",
+    "ESP32_C3_MINI_1": "C2838502",
     "STM32F103C8T6": "C8734",
     "RP2040": "C2040",
+    "USB_C_16P": "C2765186",
+    "LDO_AMS1117_3V3": "C6186",
+    "XTAL_8MHZ_3225": "C115962",
+    "XTAL_12MHZ_3225": "C9002",
+    "FLASH_W25Q128": "C97521",
+    "CAP_22PF_0805": "C1804",
     "CAP_10UF_0805": "C15850",
+    "CAP_22UF_0805": "C45783",
     "CAP_100NF_0805": "C49678",
     "RES_1K_0805": "C17513",
     "RES_4K7_0805": "C17673",
+    "RES_5K1_0805": "C27834",
     "RES_10K_0805": "C17414",
     "RES_100K_0805": "C149504",
     "LED_RED_0805": "C84256",
@@ -61,6 +71,16 @@ LCSC_PARTS = {
     "HDR_4P": "C9900236824",
     "HDR_6P": "C9900021383",
 }
+
+
+def resolve_lcsc_parts(rules_dir: str | Path | None = None) -> dict[str, str]:
+    """Load declarative LCSC part catalog (`rules/lcsc_parts.yaml`) merged with safe defaults."""
+    merged = dict(_DEFAULT_LCSC_PARTS)
+    merged.update(get_lcsc_part_map(rules_dir=rules_dir))
+    return merged
+
+
+LCSC_PARTS = resolve_lcsc_parts()
 
 _ESP32_ADC1_PINS = ["GPIO32", "GPIO33", "GPIO34", "GPIO35", "GPIO36", "GPIO39"]
 _ADC_HINT_RE = re.compile(r"(ADC|VBAT|BATT|ANALOG|SENSE|NTC|POT)", re.IGNORECASE)
@@ -248,11 +268,14 @@ def _plan_blocks(
     firmware_text_hint: str,
     *,
     mcu: str = "esp32-wroom-32",
+    with_power: bool = False,
+    with_clock: bool = False,
 ) -> list[SynthBlock]:
-    """Group firmware signals into modular schematic circuit blocks."""
+    """Group firmware signals into modular schematic circuit blocks (with optional USB-C power & clock/Flash)."""
     mcu_lower = mcu.lower()
     min_sys_des = ["U1", "C1", "C2", "R1", "C3"]
     r_idx = 2  # R1 reserved for reset pull-up
+    c_idx = 4  # C1..C3 reserved for decoupling + reset RC
     if mcu_lower.startswith("stm32"):
         min_sys_des.append("R2")  # R2 reserved for STM32 BOOT0 10kOhm pull-down
         r_idx = 3
@@ -271,6 +294,64 @@ def _plan_blocks(
     d_idx = 1
     led_idx = 1
     u_idx = 2
+    y_idx = 1
+
+    # Optional production USB-C 5V -> 3.3V LDO Power Tree (Type-C 16P + 2x 5.1k CC + AMS1117-3.3 + 10uF/22uF)
+    if with_power:
+        blocks.append(
+            SynthBlock(
+                kind="power_tree",
+                label="USB-C 5V to 3.3V LDO Power Tree (AMS1117-3.3)",
+                signals={"VBUS": "VBUS_5V", "VOUT": "3V3", "CC1": "CC1", "CC2": "CC2"},
+                designators=[f"J{j_idx}", f"R{r_idx}", f"R{r_idx + 1}", f"U{u_idx}", f"C{c_idx}", f"C{c_idx + 1}"],
+            )
+        )
+        j_idx += 1
+        r_idx += 2
+        u_idx += 1
+        c_idx += 2
+
+    # Optional board-ready External Crystal Oscillator & RP2040 QSPI Flash
+    if with_clock and mcu_lower.startswith("stm32"):
+        blocks.append(
+            SynthBlock(
+                kind="crystal_osc",
+                label="STM32 8MHz HSE Crystal + 22pF Load Caps",
+                signals={"XIN": "OSC_IN", "XOUT": "OSC_OUT", "FREQ": "8MHz"},
+                designators=[f"Y{y_idx}", f"C{c_idx}", f"C{c_idx + 1}"],
+            )
+        )
+        y_idx += 1
+        c_idx += 2
+    elif with_clock and mcu_lower.startswith("rp2040"):
+        blocks.append(
+            SynthBlock(
+                kind="crystal_osc",
+                label="RP2040 12MHz Crystal + 22pF Load Caps + 1k Damping",
+                signals={"XIN": "XIN", "XOUT": "XOUT", "FREQ": "12MHz"},
+                designators=[f"Y{y_idx}", f"C{c_idx}", f"C{c_idx + 1}", f"R{r_idx}"],
+            )
+        )
+        y_idx += 1
+        c_idx += 2
+        r_idx += 1
+        blocks.append(
+            SynthBlock(
+                kind="qspi_flash",
+                label="RP2040 W25Q128 16MB QSPI Boot Flash",
+                signals={
+                    "SS": "QSPI_SS",
+                    "SCLK": "QSPI_SCLK",
+                    "SD0": "QSPI_SD0",
+                    "SD1": "QSPI_SD1",
+                    "SD2": "QSPI_SD2",
+                    "SD3": "QSPI_SD3",
+                },
+                designators=[f"U{u_idx}", f"C{c_idx}"],
+            )
+        )
+        u_idx += 1
+        c_idx += 1
 
     # Auto-add 4P SWD debug header for STM32 / RP2040 targets
     if mcu_lower.startswith(("stm32", "rp2040")):
@@ -779,6 +860,165 @@ def _build_target_ir(
                     pins=[add_ep("VBAT", j_bat, "1", "1"), add_ep("GND", j_bat, "2", "2")],
                 )
             )
+        elif blk.kind == "power_tree":
+            j_usb, r_cc1, r_cc2, u_ldo, c_in, c_out = blk.designators
+            components.append(
+                ComponentIR(
+                    designator=j_usb,
+                    name="TYPE-C-16P",
+                    device="TYPE-C 16PIN 2MD(073)",
+                    value="TYPE-C-16P",
+                    footprint="USB-C-SMD_TYPE-C-16PIN-2MD-073",
+                    role="connector",
+                    properties={"Supplier Part": LCSC_PARTS["USB_C_16P"]},
+                    pins=[
+                        add_ep("VBUS_5V", j_usb, "A4B9", "VBUS"),
+                        add_ep("GND", j_usb, "A1B12", "GND"),
+                        add_ep("CC1", j_usb, "A5", "CC1"),
+                        add_ep("CC2", j_usb, "B5", "CC2"),
+                    ],
+                )
+            )
+            for r_cc, cc_net in ((r_cc1, "CC1"), (r_cc2, "CC2")):
+                components.append(
+                    ComponentIR(
+                        designator=r_cc,
+                        name="5.1kOhm",
+                        device="0805W8F5101T5E",
+                        value="5.1kOhm",
+                        footprint="R0805",
+                        role="passive",
+                        properties={"Supplier Part": LCSC_PARTS["RES_5K1_0805"]},
+                        pins=[add_ep(cc_net, r_cc, "1", "1"), add_ep("GND", r_cc, "2", "2")],
+                    )
+                )
+            components.append(
+                ComponentIR(
+                    designator=u_ldo,
+                    name="AMS1117-3.3",
+                    device="AMS1117-3.3",
+                    value="AMS1117-3.3",
+                    footprint="SOT-223",
+                    role="power",
+                    properties={"Supplier Part": LCSC_PARTS["LDO_AMS1117_3V3"]},
+                    pins=[
+                        add_ep("GND", u_ldo, "1", "GND"),
+                        add_ep("3V3", u_ldo, "2", "VOUT"),
+                        add_ep("VBUS_5V", u_ldo, "3", "VIN"),
+                    ],
+                )
+            )
+            components.append(
+                ComponentIR(
+                    designator=c_in,
+                    name="10uF",
+                    device="CL21A106KAYNNNE",
+                    value="10uF",
+                    footprint="C0805",
+                    role="passive",
+                    properties={"Supplier Part": LCSC_PARTS["CAP_10UF_0805"]},
+                    pins=[add_ep("VBUS_5V", c_in, "1", "1"), add_ep("GND", c_in, "2", "2")],
+                )
+            )
+            components.append(
+                ComponentIR(
+                    designator=c_out,
+                    name="22uF",
+                    device="CL21A226MAQNNNE",
+                    value="22uF",
+                    footprint="C0805",
+                    role="passive",
+                    properties={"Supplier Part": LCSC_PARTS["CAP_22UF_0805"]},
+                    pins=[add_ep("3V3", c_out, "1", "1"), add_ep("GND", c_out, "2", "2")],
+                )
+            )
+        elif blk.kind == "crystal_osc":
+            freq = blk.signals.get("FREQ", "8MHz")
+            xin_net = blk.signals.get("XIN", "OSC_IN")
+            xout_net = blk.signals.get("XOUT", "OSC_OUT")
+            xtal_key = "XTAL_12MHZ_3225" if "12" in freq else "XTAL_8MHZ_3225"
+            y_des, c_x1, c_x2 = blk.designators[0], blk.designators[1], blk.designators[2]
+            has_damp = len(blk.designators) >= 4
+            xout_xtal_net = "XOUT_XTAL" if has_damp else xout_net
+            components.append(
+                ComponentIR(
+                    designator=y_des,
+                    name=freq,
+                    device=f"XTAL_{freq}_3225",
+                    value=freq,
+                    footprint="SMD-3225_4P",
+                    role="passive",
+                    properties={"Supplier Part": LCSC_PARTS[xtal_key]},
+                    pins=[
+                        add_ep(xin_net, y_des, "1", "X1"),
+                        add_ep("GND", y_des, "2", "GND1"),
+                        add_ep(xout_xtal_net, y_des, "3", "X2"),
+                        add_ep("GND", y_des, "4", "GND2"),
+                    ],
+                )
+            )
+            for c_ld, c_net in ((c_x1, xin_net), (c_x2, xout_xtal_net)):
+                components.append(
+                    ComponentIR(
+                        designator=c_ld,
+                        name="22pF",
+                        device="CL21C220JBANNNC",
+                        value="22pF",
+                        footprint="C0805",
+                        role="passive",
+                        properties={"Supplier Part": LCSC_PARTS["CAP_22PF_0805"]},
+                        pins=[add_ep(c_net, c_ld, "1", "1"), add_ep("GND", c_ld, "2", "2")],
+                    )
+                )
+            if has_damp:
+                r_damp = blk.designators[3]
+                components.append(
+                    ComponentIR(
+                        designator=r_damp,
+                        name="1kOhm",
+                        device="0805W8F1001T5E",
+                        value="1kOhm",
+                        footprint="R0805",
+                        role="passive",
+                        properties={"Supplier Part": LCSC_PARTS["RES_1K_0805"]},
+                        pins=[add_ep(xout_net, r_damp, "1", "1"), add_ep(xout_xtal_net, r_damp, "2", "2")],
+                    )
+                )
+        elif blk.kind == "qspi_flash":
+            u_fl, c_fl = blk.designators
+            components.append(
+                ComponentIR(
+                    designator=u_fl,
+                    name="W25Q128JVSIQ",
+                    device="W25Q128JVSIQ",
+                    value="W25Q128JVSIQ",
+                    footprint="SOIC-8_208mil",
+                    role="ic",
+                    properties={"Supplier Part": LCSC_PARTS["FLASH_W25Q128"]},
+                    pins=[
+                        add_ep("QSPI_SS", u_fl, "1", "CS"),
+                        add_ep("QSPI_SD1", u_fl, "2", "DO_IO1"),
+                        add_ep("QSPI_SD2", u_fl, "3", "WP_IO2"),
+                        add_ep("GND", u_fl, "4", "GND"),
+                        add_ep("QSPI_SD0", u_fl, "5", "DI_IO0"),
+                        add_ep("QSPI_SCLK", u_fl, "6", "CLK"),
+                        add_ep("QSPI_SD3", u_fl, "7", "HOLD_IO3"),
+                        add_ep("3V3", u_fl, "8", "VCC"),
+                    ],
+                )
+            )
+            components.append(
+                ComponentIR(
+                    designator=c_fl,
+                    name="100nF",
+                    device="CL21B104KBCNNNC",
+                    value="100nF",
+                    footprint="C0805",
+                    role="passive",
+                    properties={"Supplier Part": LCSC_PARTS["CAP_100NF_0805"]},
+                    pins=[add_ep("3V3", c_fl, "1", "1"), add_ep("GND", c_fl, "2", "2")],
+                )
+            )
         elif blk.kind == "gpio_hdr":
             j = blk.designators[0]
             sig = blk.signals["SIG"]
@@ -1029,6 +1269,9 @@ def plan_layout_slots(blocks: list[SynthBlock], *, mcu: str = "esp32-wroom-32") 
 
     # Row 2 peripheral modules ordered left-to-right by ergonomic reading flow
     order_rank = {
+        "power_tree": 1,
+        "crystal_osc": 2,
+        "qspi_flash": 3,
         "swd_hdr": 5,
         "encoder_hdr": 10,
         "i2c_oled_hdr": 15,
@@ -1043,7 +1286,53 @@ def plan_layout_slots(blocks: list[SynthBlock], *, mcu: str = "esp32-wroom-32") 
     for idx, blk in enumerate(blocks):
         if idx in consumed:
             continue
-        if blk.kind == "swd_hdr":
+        if blk.kind == "power_tree":
+            slot = LayoutSlot(
+                slot_id=f"power_tree_{idx}",
+                title="Type-C 5V 转 3.3V 电源树",
+                row=1,
+                min_x=0,
+                min_y=row1_y0,
+                max_x=0,
+                max_y=row1_y1,
+                min_width=320,
+                weight=1.6,
+                kind="power_tree",
+                block_indices=[idx],
+                designators=list(blk.designators),
+            )
+        elif blk.kind == "crystal_osc":
+            freq = blk.signals.get("FREQ", "8MHz")
+            slot = LayoutSlot(
+                slot_id=f"crystal_{idx}",
+                title=f"外部 {freq} 晶振电路",
+                row=1,
+                min_x=0,
+                min_y=row1_y0,
+                max_x=0,
+                max_y=row1_y1,
+                min_width=210,
+                weight=1.05,
+                kind="crystal_osc",
+                block_indices=[idx],
+                designators=list(blk.designators),
+            )
+        elif blk.kind == "qspi_flash":
+            slot = LayoutSlot(
+                slot_id=f"qspi_flash_{idx}",
+                title="W25Q128 QSPI 启动 Flash",
+                row=1,
+                min_x=0,
+                min_y=row1_y0,
+                max_x=0,
+                max_y=row1_y1,
+                min_width=230,
+                weight=1.15,
+                kind="qspi_flash",
+                block_indices=[idx],
+                designators=list(blk.designators),
+            )
+        elif blk.kind == "swd_hdr":
             slot = LayoutSlot(
                 slot_id=f"swd_{idx}",
                 title="SWD 调试下载接口",
@@ -1223,12 +1512,15 @@ def generate_synth_lceda_script(
     drafting = get_drafting_params(overrides=drafting_params)
     drafting_json = json.dumps(drafting, ensure_ascii=False, indent=2)
     slots = plan_layout_slots(blocks, mcu=mcu)
+    lcsc_parts = resolve_lcsc_parts()
     spec = {
         "projectLabel": re.sub(r"[^A-Za-z0-9_]", "_", project_name)[:20] or "SynthBoard",
         "slugPrefix": re.sub(r"[^a-z0-9-]", "-", project_name.lower())[:20].strip("-") or "pinsync-synth",
         "mcu": mcu,
         "createNewProject": create_new_project,
-        "lcsc": LCSC_PARTS,
+        "hasClock": any(b.kind == "crystal_osc" for b in blocks),
+        "hasQspiFlash": any(b.kind == "qspi_flash" for b in blocks),
+        "lcsc": lcsc_parts,
         "pinMap": {gpio: net for net, _role, gpio in signals},
         "blocks": [b.to_dict() for b in blocks],
         "slots": [s.to_dict() for s in slots],
@@ -1553,7 +1845,7 @@ for (const slot of SPEC.slots) {{
     const u1X = snap10(cx);
     const u1Y = snap10(slot.min_y + 140);
 
-    if (mcuLow.startsWith('esp32')) {{
+    if (mcuLow === 'esp32-wroom-32' || mcuLow === 'esp32' || mcuLow === 'esp32-wroom-32e') {{
       // Center ESP32-WROOM-32E inside its Row 1 slot with zero-crossing standard Power/GND symbols!
       const u1 = await addPart(SPEC.lcsc.ESP32_WROOM_32E, 'U1', u1X, u1Y, 0);
       const p1 = u1.byNum['1'];
@@ -1601,10 +1893,14 @@ for (const slot of SPEC.slots) {{
         }}
       }}
     }} else {{
-      // Generic multi-MCU core handler (STM32F103C8T6 LQFP-48 / RP2040 QFN-56) using semantic pin-name resolution
+      // Generic multi-MCU core handler (ESP32-S3 / ESP32-C3 / STM32F103C8T6 / RP2040) using semantic pin-name resolution
       // Lift center Y by +20u so taller LQFP-48/QFN-56 symbols + bottom part name stay cleanly inside Row 1 (Y: 470..790)
-      const mcuLcsc = mcuLow.startsWith('stm32') ? SPEC.lcsc.STM32F103C8T6 : SPEC.lcsc.RP2040;
-      const resetNet = mcuLow.startsWith('stm32') ? 'NRST' : 'MCU_RUN';
+      const mcuLcsc = mcuLow.includes('s3')
+        ? SPEC.lcsc.ESP32_S3_WROOM_1
+        : (mcuLow.includes('c3')
+          ? SPEC.lcsc.ESP32_C3_MINI_1
+          : (mcuLow.startsWith('stm32') ? SPEC.lcsc.STM32F103C8T6 : SPEC.lcsc.RP2040));
+      const resetNet = mcuLow.startsWith('esp32') ? 'ESP_EN' : (mcuLow.startsWith('stm32') ? 'NRST' : 'MCU_RUN');
       const u1 = await addPart(mcuLcsc, 'U1', u1X, snap10(slot.min_y + 160), 0);
       for (const pin of u1.pins) {{
         const pname = String(pin.pinName || '').toUpperCase().trim();
@@ -1613,10 +1909,20 @@ for (const slot of SPEC.slots) {{
         if (!net) {{
           if (/^(VDD|VDDA|VBAT|IOVDD|DVDD|ADC_AVDD|USB_VDD|VREG_IN|3V3)/.test(pname)) net = '3V3';
           else if (/^(VSS|VSSA|GND|EP)/.test(pname)) net = 'GND';
-          else if (/^(NRST|RESET|RUN)$/.test(pname)) net = resetNet;
-          else if (pname.includes('SWDIO') || pname === 'PA13') net = 'SWDIO';
-          else if (pname.includes('SWCLK') || pname === 'PA14') net = 'SWCLK';
+          else if (/^(EN|NRST|RESET|RUN)$/.test(pname)) net = resetNet;
+          else if (pname.includes('SWDIO') || (mcuLow.startsWith('stm32') && pname === 'PA13')) net = 'SWDIO';
+          else if (pname.includes('SWCLK') || (mcuLow.startsWith('stm32') && pname === 'PA14')) net = 'SWCLK';
           else if (pname === 'BOOT0') net = 'BOOT0';
+          else if (SPEC.hasClock && (pname.includes('OSC_IN') || pname === 'PD0-OSC_IN' || pname === 'PD0')) net = 'OSC_IN';
+          else if (SPEC.hasClock && (pname.includes('OSC_OUT') || pname === 'PD1-OSC_OUT' || pname === 'PD1')) net = 'OSC_OUT';
+          else if (SPEC.hasClock && pname === 'XIN') net = 'XIN';
+          else if (SPEC.hasClock && pname === 'XOUT') net = 'XOUT';
+          else if (SPEC.hasQspiFlash && (pname === 'QSPI_SS' || pname === 'QSPI_CS')) net = 'QSPI_SS';
+          else if (SPEC.hasQspiFlash && pname === 'QSPI_SCLK') net = 'QSPI_SCLK';
+          else if (SPEC.hasQspiFlash && pname === 'QSPI_SD0') net = 'QSPI_SD0';
+          else if (SPEC.hasQspiFlash && pname === 'QSPI_SD1') net = 'QSPI_SD1';
+          else if (SPEC.hasQspiFlash && pname === 'QSPI_SD2') net = 'QSPI_SD2';
+          else if (SPEC.hasQspiFlash && pname === 'QSPI_SD3') net = 'QSPI_SD3';
         }}
         if (net) {{
           await stubPin(pin, net, 20);
@@ -1898,6 +2204,127 @@ for (const slot of SPEC.slots) {{
     for (let i = 0; i < restNets.length; i++) {{
       await stubPin(j.byNum[String(i + 2)], restNets[i]);
     }}
+  }} else if (slot.kind === 'power_tree') {{
+    // Production USB-C 16P (VBUS_5V + CC1/CC2 5.1k pull-downs) + AMS1117-3.3 LDO + 10uF/22uF filter caps!
+    const blk = SPEC.blocks[slot.block_indices[0]];
+    const [jUsbDes, rCc1Des, rCc2Des, uLdoDes, cInDes, cOutDes] = blk.designators;
+    const usbX = snap10(slot.min_x + 65);
+    const usbY = snap10(cy);
+    const jUsb = await addPart(SPEC.lcsc.USB_C_16P, jUsbDes, usbX, usbY, 0);
+    for (const pin of jUsb.pins) {{
+      const pn = String(pin.pinName || '').toUpperCase().trim();
+      if (pn.includes('VBUS')) {{
+        await stubPin(pin, 'VBUS_5V', 20);
+      }} else if (pn.includes('GND') || pn === 'EH' || pn.includes('SHIELD')) {{
+        await stubPin(pin, 'GND', 20);
+      }} else if (pn === 'CC1' || pn === 'CC2') {{
+        await stubPin(pin, pn, 20);
+      }} else {{
+        await eda.sch_SourcePin.setNoConnect({{ ...identity, primitiveId: jUsb.primitiveId, pinId: pin.pinId, noConnect: true }});
+      }}
+    }}
+    // 5.1kOhm CC1 & CC2 pull-downs to GND
+    const cc1X = snap10(usbX + 85);
+    const cc2X = snap10(cc1X + 40);
+    const ccY = snap10(cy - 35);
+    for (const [rDes, rX, ccNet] of [[rCc1Des, cc1X, 'CC1'], [rCc2Des, cc2X, 'CC2']]) {{
+      const rPart = await addPart(SPEC.lcsc.RES_5K1_0805, rDes, rX, ccY, 90);
+      const rTop = rPart.pins.reduce((a, b) => (a.y >= b.y ? a : b));
+      const rBot = rPart.pins.reduce((a, b) => (a.y < b.y ? a : b));
+      await addWire([[rTop.x, rTop.y], [rTop.x, rTop.y + 15], [rTop.x + 15, rTop.y + 15]]);
+      await addLabel(ccNet, rTop.x + 15, rTop.y + 15, rightAlignMode);
+      await addWire([[rBot.x, rBot.y], [rBot.x, rBot.y - 15]]);
+      await addFlag('Ground', 'GND', rBot.x, rBot.y - 15, 0);
+    }}
+    // AMS1117-3.3 LDO + 10uF input cap + 22uF output cap
+    const ldoX = snap10(slot.max_x - 85);
+    const ldoY = snap10(cy + 35);
+    const uLdo = await addPart(SPEC.lcsc.LDO_AMS1117_3V3, uLdoDes, ldoX, ldoY, 0);
+    for (const pin of uLdo.pins) {{
+      const pn = String(pin.pinName || '').toUpperCase().trim();
+      const num = String(pin.pinNumber || '');
+      if (pn.includes('IN') || num === '3') {{
+        await stubPin(pin, 'VBUS_5V', 20);
+      }} else if (pn.includes('OUT') || num === '2' || num === '4') {{
+        await stubPin(pin, '3V3', 20);
+      }} else {{
+        await stubPin(pin, 'GND', 20);
+      }}
+    }}
+    const cIn = await addPart(SPEC.lcsc.CAP_10UF_0805, cInDes, snap10(ldoX - 35), snap10(cy - 35), 90);
+    const cOut = await addPart(SPEC.lcsc.CAP_22UF_0805, cOutDes, snap10(ldoX + 35), snap10(cy - 35), 90);
+    for (const [capPart, pwrNet] of [[cIn, 'VBUS_5V'], [cOut, '3V3']]) {{
+      const ct = capPart.pins.reduce((a, b) => (a.y >= b.y ? a : b));
+      const cb = capPart.pins.reduce((a, b) => (a.y < b.y ? a : b));
+      await addWire([[ct.x, ct.y], [ct.x, ct.y + 15]]);
+      await addFlag('Power', pwrNet, ct.x, ct.y + 15, 0);
+      await addWire([[cb.x, cb.y], [cb.x, cb.y - 15]]);
+      await addFlag('Ground', 'GND', cb.x, cb.y - 15, 0);
+    }}
+  }} else if (slot.kind === 'crystal_osc') {{
+    // External Crystal Oscillator (STM32 8MHz or RP2040 12MHz + 2x 22pF load caps + optional 1k damping R)
+    const blk = SPEC.blocks[slot.block_indices[0]];
+    const freq = blk.signals.FREQ || '8MHz';
+    const xinNet = blk.signals.XIN || 'OSC_IN';
+    const xoutNet = blk.signals.XOUT || 'OSC_OUT';
+    const xtalLcsc = freq.includes('12') ? SPEC.lcsc.XTAL_12MHZ_3225 : SPEC.lcsc.XTAL_8MHZ_3225;
+    const hasDamp = blk.designators.length >= 4;
+    const xoutXtalNet = hasDamp ? 'XOUT_XTAL' : xoutNet;
+    const yPart = await addPart(xtalLcsc, blk.designators[0], snap10(cx), snap10(cy + 35), 0);
+    for (const pin of yPart.pins) {{
+      const num = String(pin.pinNumber || '');
+      const pn = String(pin.pinName || '').toUpperCase();
+      if (num === '1' || pn === 'X1' || pn === 'IN') await stubPin(pin, xinNet, 20);
+      else if (num === '3' || pn === 'X2' || pn === 'OUT') await stubPin(pin, xoutXtalNet, 20);
+      else await stubPin(pin, 'GND', 15);
+    }}
+    const c1 = await addPart(SPEC.lcsc.CAP_22PF_0805, blk.designators[1], snap10(cx - 45), snap10(cy - 35), 90);
+    const c2 = await addPart(SPEC.lcsc.CAP_22PF_0805, blk.designators[2], snap10(cx + 45), snap10(cy - 35), 90);
+    for (const [capPart, sigNet] of [[c1, xinNet], [c2, xoutXtalNet]]) {{
+      const ct = capPart.pins.reduce((a, b) => (a.y >= b.y ? a : b));
+      const cb = capPart.pins.reduce((a, b) => (a.y < b.y ? a : b));
+      await addWire([[ct.x, ct.y], [ct.x, ct.y + 15], [ct.x + 15, ct.y + 15]]);
+      await addLabel(sigNet, ct.x + 15, ct.y + 15, rightAlignMode);
+      await addWire([[cb.x, cb.y], [cb.x, cb.y - 15]]);
+      await addFlag('Ground', 'GND', cb.x, cb.y - 15, 0);
+    }}
+    if (hasDamp) {{
+      const rDamp = await addPart(SPEC.lcsc.RES_1K_0805, blk.designators[3], snap10(cx), snap10(cy - 35), 0);
+      const rL = rDamp.pins.reduce((a, b) => (a.x <= b.x ? a : b));
+      const rR = rDamp.pins.reduce((a, b) => (a.x > b.x ? a : b));
+      await stubPin(rL, xoutNet, 15);
+      await stubPin(rR, xoutXtalNet, 15);
+    }}
+  }} else if (slot.kind === 'qspi_flash') {{
+    // RP2040 W25Q128JVSIQ QSPI Boot Flash + local 100nF decoupling capacitor
+    const blk = SPEC.blocks[slot.block_indices[0]];
+    const [uFlDes, cFlDes] = blk.designators;
+    const uFl = await addPart(SPEC.lcsc.FLASH_W25Q128, uFlDes, snap10(cx - 25), snap10(cy), 0);
+    const numToNet = {{
+      '1': 'QSPI_SS', '2': 'QSPI_SD1', '3': 'QSPI_SD2', '4': 'GND',
+      '5': 'QSPI_SD0', '6': 'QSPI_SCLK', '7': 'QSPI_SD3', '8': '3V3',
+    }};
+    for (const pin of uFl.pins) {{
+      const pn = String(pin.pinName || '').toUpperCase().trim();
+      const num = String(pin.pinNumber || '');
+      let net = numToNet[num] || '';
+      if (pn.includes('VCC') || pn.includes('VDD')) net = '3V3';
+      else if (pn.includes('GND') || pn.includes('VSS')) net = 'GND';
+      else if (pn.includes('CS')) net = 'QSPI_SS';
+      else if (pn.includes('CLK')) net = 'QSPI_SCLK';
+      else if (pn.includes('IO0') || pn === 'DI') net = 'QSPI_SD0';
+      else if (pn.includes('IO1') || pn === 'DO') net = 'QSPI_SD1';
+      else if (pn.includes('IO2') || pn.includes('WP')) net = 'QSPI_SD2';
+      else if (pn.includes('IO3') || pn.includes('HOLD') || pn.includes('RESET')) net = 'QSPI_SD3';
+      if (net) await stubPin(pin, net, 20);
+    }}
+    const cFl = await addPart(SPEC.lcsc.CAP_100NF_0805, cFlDes, snap10(slot.max_x - 35), snap10(cy), 90);
+    const ct = cFl.pins.reduce((a, b) => (a.y >= b.y ? a : b));
+    const cb = cFl.pins.reduce((a, b) => (a.y < b.y ? a : b));
+    await addWire([[ct.x, ct.y], [ct.x, ct.y + 15]]);
+    await addFlag('Power', '3V3', ct.x, ct.y + 15, 0);
+    await addWire([[cb.x, cb.y], [cb.x, cb.y - 15]]);
+    await addFlag('Ground', 'GND', cb.x, cb.y - 15, 0);
   }} else if (slot.kind === 'i2s_hdr') {{
     const blk = SPEC.blocks[slot.block_indices[0]];
     const jX = snap10(cx + 40);
@@ -2048,6 +2475,11 @@ def synthesize_schematic_from_firmware(
     mcu: str | None = None,
     wifi_enabled: bool = False,
     auto_fix_pins: bool = True,
+    with_power: bool = False,
+    with_clock: bool = False,
+    board_ready: bool = False,
+    defines: dict[str, str] | list[str] | None = None,
+    pio_env: str | None = None,
     apply_live: bool = False,
     session_id: str | None = None,
     project_hint: str | None = None,
@@ -2058,12 +2490,14 @@ def synthesize_schematic_from_firmware(
     out_root = Path(out_dir)
     out_root.mkdir(parents=True, exist_ok=True)
 
-    bindings = parse_firmware_path(fw_path)
+    bindings = parse_firmware_path(fw_path, defines=defines, pio_env=pio_env)
     if not bindings:
         raise ValueError(f"No firmware GPIO bindings found in {fw_path}")
 
     resolved_mcu = mcu or _infer_mcu_from_bindings(bindings)
     resolved_name = project_name or (fw_path.stem if fw_path.is_file() else fw_path.name)
+    enable_power = with_power or board_ready
+    enable_clock = with_clock or board_ready
 
     fw_hint = ""
     if fw_path.is_file():
@@ -2082,7 +2516,13 @@ def synthesize_schematic_from_firmware(
         wifi_enabled=wifi_enabled,
         auto_fix_pins=auto_fix_pins,
     )
-    blocks = _plan_blocks(safe_signals, fw_hint, mcu=resolved_mcu)
+    blocks = _plan_blocks(
+        safe_signals,
+        fw_hint,
+        mcu=resolved_mcu,
+        with_power=enable_power,
+        with_clock=enable_clock,
+    )
 
     target_ir = _build_target_ir(
         resolved_name,

@@ -262,3 +262,60 @@ def get_drafting_params(
     if overrides:
         params.update(overrides)
     return params
+
+
+def load_lcsc_catalog(rules_dir: str | Path | None = None) -> dict[str, dict[str, Any]]:
+    """Load the declarative JLCPCB/LCSC parts catalog from `rules/lcsc_parts.yaml`."""
+    base = Path(rules_dir) if rules_dir else default_rules_dir()
+    target = base / "lcsc_parts.yaml"
+    if not target.is_file():
+        return {}
+    text = target.read_text(encoding="utf-8")
+    try:
+        import yaml  # type: ignore
+
+        raw = dict(yaml.safe_load(text) or {})
+    except ImportError:
+        raw = _two_pass_yaml(text)
+    parts = raw.get("parts")
+    if not isinstance(parts, dict):
+        return {}
+    return {str(k): dict(v) for k, v in parts.items() if isinstance(v, dict)}
+
+
+def get_lcsc_part_map(rules_dir: str | Path | None = None) -> dict[str, str]:
+    """Return flat `KEY -> LCSC_ID` dictionary loaded from `rules/lcsc_parts.yaml`."""
+    catalog = load_lcsc_catalog(rules_dir=rules_dir)
+    return {k: str(v.get("lcsc", "")).strip() for k, v in catalog.items() if v.get("lcsc")}
+
+
+def search_lcsc_catalog(
+    query: str,
+    *,
+    category: str | None = None,
+    basic_only: bool = False,
+    rules_dir: str | Path | None = None,
+) -> list[dict[str, Any]]:
+    """Search the local declarative LCSC parts catalog by keyword, LCSC ID, or category."""
+    catalog = load_lcsc_catalog(rules_dir=rules_dir)
+    needle = query.strip().lower()
+    cat_filter = (category or "").strip().lower()
+    matches: list[dict[str, Any]] = []
+    for key, info in catalog.items():
+        if cat_filter and str(info.get("category", "")).lower() != cat_filter:
+            continue
+        if basic_only and not bool(info.get("jlcpcb_basic", False)):
+            continue
+        haystack = " ".join(
+            [
+                key,
+                str(info.get("lcsc", "")),
+                str(info.get("value", "")),
+                str(info.get("footprint", "")),
+                str(info.get("category", "")),
+                str(info.get("description", "")),
+            ]
+        ).lower()
+        if not needle or all(tok in haystack for tok in needle.split()):
+            matches.append({"key": key, **info})
+    return matches

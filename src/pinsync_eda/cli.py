@@ -25,6 +25,7 @@ from pinsync_eda.layout_audit import audit_live_schematic
 from pinsync_eda.linter import lint_hardware_ir
 from pinsync_eda.llm_client import ProviderConfig
 from pinsync_eda.mcp_server import serve_stdio
+from pinsync_eda.rules_loader import search_lcsc_catalog
 from pinsync_eda.sch_diff import diff_schematics
 from pinsync_eda.synth_sch import synthesize_schematic_from_firmware
 from pinsync_eda.tidy_sch import tidy_live_schematic
@@ -276,6 +277,11 @@ def cmd_synth_sch(args: argparse.Namespace) -> int:
         mcu=args.mcu,
         wifi_enabled=args.wifi,
         auto_fix_pins=not args.no_auto_fix,
+        with_power=args.with_power,
+        with_clock=args.with_clock,
+        board_ready=args.board_ready,
+        defines=args.define,
+        pio_env=args.pio_env,
         apply_live=args.apply_live,
         session_id=args.session,
         project_hint=args.project,
@@ -283,6 +289,31 @@ def cmd_synth_sch(args: argparse.Namespace) -> int:
     )
     print(json.dumps(report.to_dict(), ensure_ascii=False, indent=2))
     return 0 if report.converged else 2
+
+
+def cmd_search_part(args: argparse.Namespace) -> int:
+    matches = search_lcsc_catalog(
+        args.query,
+        category=args.category,
+        basic_only=args.basic_only,
+    )
+    if args.format == "json":
+        print(json.dumps({"query": args.query, "count": len(matches), "parts": matches}, ensure_ascii=False, indent=2))
+    else:
+        lines = [
+            f"## PinSync-EDA LCSC Catalog Search: `{args.query or '*'}` ({len(matches)} match(es))",
+            "",
+            "| Key | LCSC | Value | Footprint | Category | JLCPCB Basic | Description |",
+            "|---|---|---|---|---|---|---|",
+        ]
+        for p in matches:
+            basic = "✅ Basic" if p.get("jlcpcb_basic") else "Extended"
+            lines.append(
+                f"| `{p['key']}` | `{p.get('lcsc', '')}` | `{p.get('value', '')}` | `{p.get('footprint', '')}` | "
+                f"`{p.get('category', '')}` | {basic} | {p.get('description', '')} |"
+            )
+        print("\n".join(lines))
+    return 0 if matches else 1
 
 
 def cmd_tidy(args: argparse.Namespace) -> int:
@@ -432,14 +463,26 @@ def build_parser() -> argparse.ArgumentParser:
     synth.add_argument("--firmware", "-f", required=True, help="Path to firmware file or directory (.ino/.h/.c/.cpp)")
     synth.add_argument("--out", "-o", required=True, help="Output directory for synth IR, JLCEDA JS builder, and report")
     synth.add_argument("--name", help="Optional schematic project name")
-    synth.add_argument("--mcu", help="Target MCU ruleset (auto-inferred if omitted)")
+    synth.add_argument("--mcu", help="Target MCU ruleset (esp32-wroom-32, esp32-s3, esp32-c3, stm32f103c8t6, rp2040)")
     synth.add_argument("--wifi", action="store_true", help="Treat Wi-Fi/BLE as active when validating ADC pins")
     synth.add_argument("--no-auto-fix", action="store_true", help="Do not auto-remap unsafe firmware GPIOs during synthesis")
+    synth.add_argument("--with-power", action="store_true", help="Include USB-C 16P + 5.1k CC + AMS1117-3.3 5V->3.3V power tree")
+    synth.add_argument("--with-clock", action="store_true", help="Include STM32 8MHz crystal or RP2040 12MHz crystal + W25Q128 QSPI Flash")
+    synth.add_argument("--board-ready", action="store_true", help="Enable full manufacturable minimum system (--with-power + --with-clock)")
+    synth.add_argument("--define", "-D", action="append", default=[], help="Preprocessor macro definition KEY or KEY=VAL (repeatable)")
+    synth.add_argument("--pio-env", help="Optional PlatformIO [env:<name>] for build_flags")
     synth.add_argument("--apply-live", action="store_true", help="Execute builder script directly inside running JLCEDA Pro and verify 0-DRC")
     synth.add_argument("--session", help="Optional explicit JLCEDA Pro sessionId for --apply-live")
     synth.add_argument("--project", help="Optional project name/title filter when multiple JLCEDA windows are open")
     synth.add_argument("--current-project", action="store_true", help="Draw into the currently open project instead of creating a new one")
     synth.set_defaults(func=cmd_synth_sch)
+
+    spart = sub.add_parser("search-part", help="Search PinSync-EDA declarative JLCPCB/LCSC parts catalog (`rules/lcsc_parts.yaml`)")
+    spart.add_argument("query", nargs="?", default="", help="Keyword, value, footprint, or LCSC ID (e.g. 'AMS1117', 'C6186', 'crystal')")
+    spart.add_argument("--category", help="Filter by category (mcu, power, crystal, memory, capacitor, resistor, sensor, connector)")
+    spart.add_argument("--basic-only", action="store_true", help="Show only JLCPCB Basic Parts (no SMT setup fee)")
+    spart.add_argument("--format", choices=("json", "markdown"), default="markdown")
+    spart.set_defaults(func=cmd_search_part)
 
     tidy = sub.add_parser("tidy", help="Audit and auto-optimize an existing live JLCEDA Pro schematic to eliminate label overlaps & grid warnings")
     tidy.add_argument("--session", help="Optional explicit JLCEDA Pro sessionId")

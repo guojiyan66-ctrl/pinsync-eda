@@ -79,14 +79,14 @@ pinsync gen-bsp --source tmp/ir.json --out tmp/bsp --verify
 ```
 When the user confirms applying schematic changes to an open JLCEDA Pro window, run `pinsync agent-fix ... --apply-live-eco` (or invoke `tmp/fix_out/apply_eco.js` through `lceda-pro invoke --code-file`) and report the post-ECO `sch_Drc.check` count.
 
-### Step 6: Code-to-Schematic Synthesis (Firmware → 0-DRC JLCEDA Schematic)
-When the user starts from embedded firmware (`board_pins.h` / `.ino` / `.c`) for **ESP32-WROOM-32E**, **STM32F103C8T6**, or **RP2040** and wants to generate or redraw a clean schematic directly in JLCEDA Pro:
+### Step 6: Board-Ready Code-to-Schematic Synthesis (Firmware → 0-DRC JLCEDA Schematic)
+When the user starts from embedded firmware (`board_pins.h` / `.ino` / `.c`) for **ESP32 / ESP32-S3 / ESP32-C3 / STM32F103C8T6 / RP2040** and wants to generate or redraw a clean schematic directly in JLCEDA Pro (using declarative `rules/lcsc_parts.yaml`, searchable via `pinsync search-part`):
 ```bash
-# Generate target IR + 10-grid JLCEDA Source API builder script (auto-remaps unsafe GPIOs):
-pinsync synth-sch --firmware <path/to/firmware> --wifi --out tmp/synth_out
+# Generate full board-ready schematic (USB-C 5V->3.3V AMS1117 power tree + STM32 8MHz crystal / RP2040 12MHz crystal + W25Q128 QSPI Flash):
+pinsync synth-sch --firmware <path/to/firmware> --board-ready --wifi --out tmp/synth_out
 
 # Execute directly in a running JLCEDA Pro window and verify 0 DRC + 0 Lint + 0 Diff:
-pinsync synth-sch --firmware <path/to/firmware> --out tmp/synth_out --apply-live
+pinsync synth-sch --firmware <path/to/firmware> --board-ready --out tmp/synth_out --apply-live
 ```
 This automatically synthesizes the MCU minimum system (shared decoupling bus + vertical reset RC with T-tap, plus 4P SWD debug header for STM32/RP2040), auto-adds direct-wired 4.7kOhm I2C pull-ups (supporting simultaneous BME280 + OLED on shared I2C), upgrades buzzer/relay/motor outputs to **NPN S8050 low-side transistor drivers**, dynamically packs all peripheral modules onto an aligned two-row A4 grid with equal `20u` gutters and real Power/Ground symbols, marks unused pins No-Connect, and verifies `sch_Drc.check` = 0.
 
@@ -105,7 +105,7 @@ pinsync audit-layout --project <project-name> --format markdown
 Both `synth-sch --apply-live` and `tidy` automatically enforce the 10-rule electrical + geometry quality gate and run up to 2 **PMARS Refine** auto-heal passes (dynamically tightening margins/gaps and re-verifying) before reporting `converged: true`.
 
 ### Step 8: Native Zero-Dependency Stdio MCP Server (`pinsync mcp`)
-Expose all 10 PinSync-EDA tools (`pinsync_doctor`, `pinsync_extract`, `pinsync_lint`, `pinsync_diff`, `pinsync_sch_diff`, `pinsync_gen_bsp`, `pinsync_agent_fix`, `pinsync_synth_sch`, `pinsync_tidy`, `pinsync_audit_layout`) directly to any MCP-compatible host (Antigravity, Claude Code, Codex, Cursor, Trae) via:
+Expose all 11 PinSync-EDA tools (`pinsync_doctor`, `pinsync_extract`, `pinsync_lint`, `pinsync_diff`, `pinsync_sch_diff`, `pinsync_gen_bsp`, `pinsync_agent_fix`, `pinsync_synth_sch`, `pinsync_search_part`, `pinsync_tidy`, `pinsync_audit_layout`) directly to any MCP-compatible host (Antigravity, Claude Code, Codex, Cursor, Trae) via:
 ```bash
 pinsync mcp
 ```

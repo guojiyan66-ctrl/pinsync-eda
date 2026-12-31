@@ -5,7 +5,7 @@
 > 参赛话题：`#嘉立创EDA AI生态热身赛`  
 > 参赛赛道：AI Agent 赛道（对应官方选题 #11：嵌入式开发 AI 助手）  
 > 目标版本：嘉立创 EDA 专业版（JLCEDA Pro）v4.1.118+（已全链路实测 v4.1.148）  
-> 回归测试：**55/55 单元测试通过** · **零第三方必需依赖** · **原生 stdio MCP Server（10 个工具）** · **5 大厂商模型 5/5 实测通过**
+> 回归测试：**59/59 单元测试通过** · **零第三方必需依赖** · **原生 stdio MCP Server（11 个工具）** · **5 大厂商模型 5/5 实测通过**
 
 ---
 
@@ -66,11 +66,14 @@ pinsync agent-fix --live --wifi \
 
 ---
 
-### 2. 反向闭环：三 MCU 码生图 + 动态两行 A4 黄金网格（`pinsync synth-sch`）
+### 2. 反向闭环：5-MCU 可打板级码生图 + 动态两行 A4 黄金网格（`pinsync synth-sch --board-ready`）
 
-直接输入嵌入式固件引脚定义（支持 **ESP32 / STM32F103C8T6 / RP2040**），自动先体检并重映射不安全引脚，再调用 JLCEDA Source API 一键绘制规范原理图：
+直接输入嵌入式固件引脚定义（支持 **ESP32 / ESP32-S3 / ESP32-C3 / STM32F103C8T6 / RP2040**），自动先体检并重映射不安全引脚，再调用 JLCEDA Source API 一键绘制规范原理图；所有立创料号均已抽离至可配置声明式器件库 [rules/lcsc_parts.yaml](./rules/lcsc_parts.yaml)（优先选用免换料费的 JLCPCB 基础库，支持 `pinsync search-part` 检索）：
 - **动态两行 A4 网格布局引擎**：严格 `20u` 等距通道、跨行垂直列对齐、底边严格避让 A4 标题栏（`Y >= 205`）；
-- **工程级电路细节**：共母线去耦电容（`C1 // C2`）、竖向堆叠 RC/分压电路（真实红点 T-junction）、标准 Power T-bar 与 Ground 符号、双 I²C 共存（`BME280 + OLED`）、STM32/RP2040 自动生成 **4P SWD 调试口** 与 **STM32 `BOOT0` 10kΩ 下拉电阻**、蜂鸣器/继电器自动升级为 **NPN S8050 低边驱动 + 并联 `SS14 (C2480)` 续流二极管**；
+- **可打板完整最小系统（`--board-ready` / `--with-power` / `--with-clock`）**：
+  - **Type-C 5V → 3.3V 完整电源树**：Type-C 16P（`C2765186`）+ 双 `5.1kΩ` CC 下拉（`C27834`）+ `AMS1117-3.3`（`C6186`）+ `10µF / 22µF` 滤波电容；
+  - **芯片专属时钟与启动存储**：STM32 自动加挂 **8MHz 外部晶振（`C115962`）+ 双 22pF 负载电容** 与 **`BOOT0` 10kΩ 下拉**；RP2040 自动加挂 **12MHz 晶振（`C9002`）+ 1kΩ 阻尼电阻** 与 **W25Q128 16MB QSPI 启动 Flash（`C97521`）**；
+  - **工程级电路细节**：共母线去耦电容（`C1 // C2`）、竖向堆叠 RC/分压电路（真实红点 T-junction）、标准 Power T-bar 与 Ground 符号、双 I²C 共存（`BME280 + OLED`）、自动 **4P SWD 调试口**、蜂鸣器/继电器自动升级为 **NPN S8050 低边驱动 + 并联 `SS14 (C2480)` 续流二极管**；
 - **全流程真机验收**：以下两块跨芯片练习板均达成 **`0 DRC`、`0 Lint`、`0 Diff`、外向标签 `100%` 对齐（ESP32 `20/20`，STM32 `31/31`）**。
 
 ```bash
@@ -138,7 +141,7 @@ PinSync-EDA 内置零第三方依赖的 stdio JSON-RPC 2.0 MCP Server（同时�
 }
 ```
 
-暴露的 **10 个标准 MCP 工具**：
+暴露的 **11 个标准 MCP 工具**：
 
 | MCP 工具名 | 核心能力 |
 |---|---|
@@ -149,7 +152,8 @@ PinSync-EDA 内置零第三方依赖的 stdio JSON-RPC 2.0 MCP Server（同时�
 | `pinsync_sch_diff` | 原理图改版语义 Diff（剥离 UUID/坐标噪声，输出 BOM/改线/ERC 增量/固件波及行号） |
 | `pinsync_gen_bsp` | 自动生成 `board_pins.h` + 上电自检固件并可选真编译验证 |
 | `pinsync_agent_fix` | AI 闭环自愈规划、确定性安全护栏与真机 Source API ECO 写回 |
-| `pinsync_synth_sch` | 三 MCU 码生图（固件 → 0-DRC 动态两行 A4 规范原理图） |
+| `pinsync_synth_sch` | 5-MCU 可打板级码生图（支持 `--board-ready` 自动生成 Type-C 电源树 + 晶振 + QSPI Flash） |
+| `pinsync_search_part` | 检索声明式立创/JLCPCB 器件库（`rules/lcsc_parts.yaml`，支持按基础库/分类过滤） |
 | `pinsync_tidy` | 存量原理图原地美化或 `--relayout` 全画布重排（含电气等价证明 + PMARS Refine 自愈） |
 | `pinsync_audit_layout` | 只读 10 项几何与视觉质检门禁（框间距、A4 边界、标题栏、碰撞、越界与 DRC） |
 
@@ -229,8 +233,11 @@ pinsync gen-bsp --source examples/case1_lx_player_esp32/project.eprj3 --out tmp/
 # 5. 启动 AI Agent 自愈闭环（支持离线确定性兜底或多厂商大模型 + 真机 ECO 写回）
 pinsync agent-fix --source examples/case3_esp32_traps/project.eprj3 --wifi --out tmp/case3_fix --verify-bsp
 
-# 6. 码生图（ESP32 / STM32F103 / RP2040）：从固件引脚定义一键生成 0-DRC 规范原理图
-pinsync synth-sch --firmware examples/case7_stm32_smart_controller/stm32_controller.h --name STM32_Controller --out tmp/stm32 --apply-live
+# 6. 可打板级码生图（支持 --board-ready 自动加 Type-C 电源树 + 晶振 + RP2040 QSPI Flash）
+pinsync synth-sch --firmware examples/case7_stm32_smart_controller/stm32_controller.h --name STM32_Controller --board-ready --out tmp/stm32 --apply-live
+
+# 6b. 检索声明式立创/JLCPCB 基础件库
+pinsync search-part AMS1117 --basic-only
 
 # 7a. 存量原理图原地美化与模块化分框（0 DRC + 电气等价 + 几何门禁）
 pinsync tidy --project 555 --out tmp/tidy_out
@@ -244,7 +251,7 @@ pinsync audit-layout --project PinSync_Relayout_Demo --format markdown
 # 9. 启动原生零依赖 stdio MCP Server
 pinsync mcp
 
-# 10. 运行单元测试（55/55）与多厂商大模型统一评测矩阵（输出 benchmarks/RESULTS.md）
+# 10. 运行单元测试（59/59）与多厂商大模型统一评测矩阵（输出 benchmarks/RESULTS.md）
 python -m unittest discover -s tests -v
 python benchmarks/run_matrix.py --deterministic --verify-compile
 ```
@@ -255,13 +262,13 @@ python benchmarks/run_matrix.py --deterministic --verify-compile
 
 ```text
 pinsync-eda/
-├── src/pinsync_eda/       # 核心引擎：双通道提取(.esch2 几何求解)、5-MCU/AF/电压域体检、预处理器级固件 Diff、改版语义 Diff(sch-diff)、BSP、AI ECO、码生图、重排、10 项几何门禁+Refine 与 10 工具 MCP Server
-├── rules/                 # 声明式 MCU 规则库（ESP32 / ESP32-S3 / ESP32-C3 / STM32F103 AF+FT / RP2040）与防遮挡绘图规范（drafting_standards.yaml）
+├── src/pinsync_eda/       # 核心引擎：双通道提取(.esch2 几何求解)、5-MCU/AF/电压域体检、预处理器级固件 Diff、改版语义 Diff(sch-diff)、BSP、AI ECO、可打板码生图、重排、10 项几何门禁+Refine 与 11 工具 MCP Server
+├── rules/                 # 声明式 5-MCU 规则库、立创/JLCPCB 基础件库（lcsc_parts.yaml）与防遮挡绘图规范（drafting_standards.yaml）
 ├── skills/pinsync-eda/    # 通用 Agent Skill（SKILL.md，适配 Antigravity / Claude Code / Codex / Trae）
 ├── examples/              # 8 个可运行案例（含 555 呼吸灯、正常/错配/陷阱/跨芯片/残缺工程、ESP32 气象站与 STM32 控制器）
 ├── benchmarks/            # 多模型统一评测脚本与 5 大厂商实测日志/报告（benchmarks/RESULTS.md）
 ├── docs/images/           # JLCEDA Pro v4.1.148 真机实测导出高清成果图
-├── tests/                 # 55 项单元测试与回归测试（含 AF/电压域 ERC、预处理器解析、sch-diff 与 10 项几何门禁/Refine）
+├── tests/                 # 59 项单元测试与回归测试（含 AF/电压域 ERC、预处理器解析、sch-diff、可打板最小系统 JS 语法校验与 10 项几何门禁/Refine）
 ├── ACCEPTANCE.md          # 立项目标验收表与验证命令
 └── README.md
 ```
