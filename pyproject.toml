@@ -23,7 +23,13 @@ dev = [
 pinsync = "pinsync_eda.cli:main"
 
 [tool.setuptools]
-packages = ["pinsync_eda", "pinsync_eda.extractors", "pinsync_eda.rules"]
+packages = [
+    "pinsync_eda",
+    "pinsync_eda.extractors",
+    "pinsync_eda.js_templates",
+    "pinsync_eda.js_templates.snippets",
+    "pinsync_eda.rules",
+]
 
 [tool.setuptools.package-dir]
 pinsync_eda = "src/pinsync_eda"
@@ -31,6 +37,8 @@ pinsync_eda = "src/pinsync_eda"
 
 [tool.setuptools.package-data]
 "pinsync_eda.rules" = ["*.yaml"]
+"pinsync_eda.js_templates" = ["*.js"]
+"pinsync_eda.js_templates.snippets" = ["*.js"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

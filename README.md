@@ -5,7 +5,7 @@
 > 参赛话题：`#嘉立创EDA AI生态热身赛`  
 > 参赛赛道：AI Agent 赛道（对应官方选题 #11：嵌入式开发 AI 助手）  
 > 目标版本：嘉立创 EDA 专业版（JLCEDA Pro）v4.1.118+（已全链路实测 v4.1.148）  
-> 回归测试：**59/59 单元测试通过** · **零第三方必需依赖** · **原生 stdio MCP Server（11 个工具）** · **5 大厂商模型 5/5 实测通过**
+> 回归测试：**64/64 单元测试通过**（含全量 JLCEDA JS 模板 `node --check` 语法门禁） · **零第三方必需依赖** · **原生 stdio MCP Server（11 个工具）** · **5 大厂商模型 5/5 实测通过**
 
 ---
 
@@ -187,7 +187,7 @@ PinSync-EDA 内置零第三方依赖的 stdio JSON-RPC 2.0 MCP Server（同时�
 | **G3** | 原理图 ↔ 嵌入式固件双向一致性 Diff 校验与自动修复 | 20% | ✅ 已实现并真机实测通过 |
 | **G4** | BSP 引脚头文件 & 上电自检固件自动生成 + `arduino-cli` 编译闭环 | 15% | ✅ 已实现并真机编译通过 |
 | **G5** | AI 驱动异常自愈、`lceda-pro` ECO 写回与电气/几何双门禁收敛 | 15% | ✅ 已实现并真机收敛归零 |
-| **G6** | 标准 `SKILL.md` + 原生 9 工具 MCP Server + 5 大厂商模型统一实测矩阵 | 10% | ✅ 已完成（5 大厂商 5/5 实测通过 + 实编译） |
+| **G6** | 标准 `SKILL.md` + 原生 11 工具 MCP Server + 5 大厂商模型统一实测矩阵 | 10% | ✅ 已完成（5 大厂商 5/5 实测通过 + 实编译） |
 
 ---
 
@@ -251,7 +251,7 @@ pinsync audit-layout --project PinSync_Relayout_Demo --format markdown
 # 9. 启动原生零依赖 stdio MCP Server
 pinsync mcp
 
-# 10. 运行单元测试（59/59）与多厂商大模型统一评测矩阵（输出 benchmarks/RESULTS.md）
+# 10. 运行单元测试（64/64，含全模板 Node 语法校验）与多厂商大模型统一评测矩阵（输出 benchmarks/RESULTS.md）
 python -m unittest discover -s tests -v
 python benchmarks/run_matrix.py --deterministic --verify-compile
 ```
@@ -262,13 +262,14 @@ python benchmarks/run_matrix.py --deterministic --verify-compile
 
 ```text
 pinsync-eda/
-├── src/pinsync_eda/       # 核心引擎：双通道提取(.esch2 几何求解)、5-MCU/AF/电压域体检、预处理器级固件 Diff、改版语义 Diff(sch-diff)、BSP、AI ECO、可打板码生图、重排、10 项几何门禁+Refine 与 11 工具 MCP Server
+├── src/pinsync_eda/       # 核心引擎：双通道提取(.esch2 几何求解)、5-MCU/AF/电压域体检、预处理器级固件 Diff、改版语义 Diff(sch-diff)、BSP、AI ECO、可打板码生图、重排、10 项几何门禁+Refine、11 工具 MCP Server 与 importlib.resources JS 模板引擎（js_loader.py）
+│   └── js_templates/      # 9 个独立 JLCEDA Pro Source API JS 模板（含 @include 复用片段，零 Python f-string 转义，wheel 打包安全）
 ├── rules/                 # 声明式 5-MCU 规则库、立创/JLCPCB 基础件库（lcsc_parts.yaml）与防遮挡绘图规范（drafting_standards.yaml）
 ├── skills/pinsync-eda/    # 通用 Agent Skill（SKILL.md，适配 Antigravity / Claude Code / Codex / Trae）
 ├── examples/              # 8 个可运行案例（含 555 呼吸灯、正常/错配/陷阱/跨芯片/残缺工程、ESP32 气象站与 STM32 控制器）
 ├── benchmarks/            # 多模型统一评测脚本与 5 大厂商实测日志/报告（benchmarks/RESULTS.md）
 ├── docs/images/           # JLCEDA Pro v4.1.148 真机实测导出高清成果图
-├── tests/                 # 59 项单元测试与回归测试（含 AF/电压域 ERC、预处理器解析、sch-diff、可打板最小系统 JS 语法校验与 10 项几何门禁/Refine）
+├── tests/                 # 64 项单元测试与回归测试（含全量 JS 模板 node --check 语法校验、AF/电压域 ERC、预处理器解析、sch-diff、可打板最小系统与 10 项几何门禁/Refine）
 ├── ACCEPTANCE.md          # 立项目标验收表与验证命令
 └── README.md
 ```
