@@ -103,6 +103,9 @@ class TestJsTemplateArchitecture(unittest.TestCase):
 
         self.assertIn("repositionCollidingComponentAttributes", build_attribute_clearance_js_snippet())
         self.assertIn("drawModularCircuitFrames", build_module_framing_js_snippet())
+        synth_raw = load_raw_js_template("synth_schematic.js")
+        self.assertIn("dmt_Board.getAllBoardsInfo", synth_raw)
+        self.assertIn("(!boards || boards.length === 0)", synth_raw)
 
     def test_all_rendered_generators_have_zero_unresolved_tokens_and_valid_js(self) -> None:
         # 1. live_probe.js & live_extract.js

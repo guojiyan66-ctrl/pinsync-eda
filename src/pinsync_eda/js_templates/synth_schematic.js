@@ -70,13 +70,24 @@ if (SPEC.createNewProject) {
   }
 }
 
-let schs = await eda.dmt_Schematic.getAllSchematicsInfo();
-if (!schs || schs.length === 0) {
+let boards = (await eda.dmt_Board.getAllBoardsInfo()) || [];
+let schs = (await eda.dmt_Schematic.getAllSchematicsInfo()) || [];
+for (let retry = 0; (!schs || schs.length === 0) && retry < 3; retry += 1) {
+  await eda.dmt_Project.waitForReady(projectUuid, 30000);
+  boards = (await eda.dmt_Board.getAllBoardsInfo()) || [];
+  schs = (await eda.dmt_Schematic.getAllSchematicsInfo()) || [];
+}
+if ((!schs || schs.length === 0) && (!boards || boards.length === 0)) {
   const boardName = await eda.dmt_Board.createBoard();
   if (!boardName) throw new Error('createBoard failed');
   await eda.dmt_Project.waitForReady(projectUuid, 60000);
-  schs = await eda.dmt_Schematic.getAllSchematicsInfo();
+  schs = (await eda.dmt_Schematic.getAllSchematicsInfo()) || [];
+} else if ((!schs || schs.length === 0) && boards && boards.length > 0) {
+  await eda.dmt_Schematic.createSchematic(boards[0].name);
+  await eda.dmt_Project.waitForReady(projectUuid, 60000);
+  schs = (await eda.dmt_Schematic.getAllSchematicsInfo()) || [];
 }
+if (!schs || schs.length === 0) throw new Error('No schematic found after project initialization');
 const sch = schs[0];
 let page = (sch.page && sch.page[0]) || null;
 if (!page) {
