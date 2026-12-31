@@ -48,6 +48,7 @@ class TestMcpServer(unittest.TestCase):
             "pinsync_sch_diff",
             "pinsync_search_part",
             "pinsync_pcb_audit",
+            "pinsync_pcb_place",
         ):
             self.assertIn(required, names)
 

@@ -31,6 +31,7 @@ from pinsync_eda.ir import HardwareIR
 from pinsync_eda.layout_audit import audit_live_schematic
 from pinsync_eda.linter import lint_hardware_ir
 from pinsync_eda.pcb_audit import audit_live_pcb, audit_pcb_snapshot, load_pcb_snapshot
+from pinsync_eda.pcb_place import place_pcb_components
 from pinsync_eda.rules_loader import search_lcsc_catalog
 from pinsync_eda.sch_diff import diff_schematics
 from pinsync_eda.synth_sch import synthesize_schematic_from_firmware
@@ -186,7 +187,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
     },
     {
         "name": "pinsync_audit_layout",
-        "description": "Read-only 10-rule schematic geometry & visual quality gate: audits a live JLCEDA Pro schematic for inter-module frame overlap/tight gutters, A4 border/title-block breaches, NetLabel/attribute/wire collisions, frame escapes, and DRC violations.",
+        "description": "Read-only 13-rule schematic geometry & visual quality gate: audits a live JLCEDA Pro schematic for inter-module frame overlap/tight gutters, A4 border/title-block breaches, NetLabel/attribute/netflag/wire-on-pin-shaft collisions, component & attribute frame escapes, and graded electrical DRC errors vs warnings.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -243,6 +244,26 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                 "project": {"type": "string"},
                 "pcb": {"type": "string", "description": "Optional PCB name substring"},
                 "schematic": {"type": "string", "description": "Optional schematic (.eprj3/.net/IR .json) for BOM parity & room suggestions"},
+            },
+        },
+    },
+    {
+        "name": "pinsync_pcb_place",
+        "description": "Net-aware modular PCB room pre-placement: organizes imported footprints into zero-overlap functional rooms with decoupling caps snapped beside parent IC VDD pads and crystals tightly adjacent to the MCU; supports dry-run JS generation or live JLCEDA Pro execution with before/after pcb-audit.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "source": {"type": "string", "description": "Offline .eprj3 folder, .epcb2 file, or PCB snapshot .json"},
+                "live": {"type": "boolean", "description": "Inspect live PCB open in running JLCEDA Pro"},
+                "apply_live": {"type": "boolean", "description": "Apply placement directly to live JLCEDA Pro PCB and run before/after pcb-audit"},
+                "import_changes": {"type": "boolean", "description": "Call PCB_Document.importChanges() before placing"},
+                "session": {"type": "string"},
+                "project": {"type": "string"},
+                "pcb": {"type": "string"},
+                "schematic": {"type": "string", "description": "Optional schematic (.eprj3/.net/IR .json) for room grouping"},
+                "board_width_mm": {"type": "number"},
+                "board_height_mm": {"type": "number"},
+                "out": {"type": "string", "description": "Optional output directory for pcb_place.js and report JSON"},
             },
         },
     },
@@ -489,6 +510,25 @@ def dispatch_tool(name: str, arguments: dict[str, Any] | None = None) -> dict[st
                 raise ValueError("Either 'source' or 'live=true' is required for pinsync_pcb_audit.")
             snap = load_pcb_snapshot(str(args["source"]), pcb_name=args.get("pcb"))
             rep = audit_pcb_snapshot(snap, schematic_ir=sch_ir)
+        data = rep.to_dict()
+        data["markdown"] = rep.to_markdown()
+        return data
+
+    if name == "pinsync_pcb_place":
+        sch_ir = _load_ir({"source": args["schematic"]}) if args.get("schematic") else None
+        rep = place_pcb_components(
+            source=args.get("source"),
+            live=bool(args.get("live", False)),
+            apply_live=bool(args.get("apply_live", False)),
+            import_changes=bool(args.get("import_changes", False)),
+            session_id=args.get("session"),
+            project_hint=args.get("project"),
+            pcb_name=args.get("pcb"),
+            schematic_ir=sch_ir,
+            board_width_mm=args.get("board_width_mm"),
+            board_height_mm=args.get("board_height_mm"),
+            out_dir=args.get("out"),
+        )
         data = rep.to_dict()
         data["markdown"] = rep.to_markdown()
         return data

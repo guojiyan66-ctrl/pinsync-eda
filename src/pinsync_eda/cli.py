@@ -26,6 +26,7 @@ from pinsync_eda.linter import lint_hardware_ir
 from pinsync_eda.llm_client import ProviderConfig
 from pinsync_eda.mcp_server import serve_stdio
 from pinsync_eda.pcb_audit import audit_live_pcb, audit_pcb_snapshot, load_pcb_snapshot
+from pinsync_eda.pcb_place import place_pcb_components
 from pinsync_eda.rules_loader import search_lcsc_catalog
 from pinsync_eda.sch_diff import diff_schematics
 from pinsync_eda.synth_sch import synthesize_schematic_from_firmware
@@ -411,6 +412,33 @@ def cmd_pcb_audit(args: argparse.Namespace) -> int:
     return 0 if report.passed else 2
 
 
+def cmd_pcb_place(args: argparse.Namespace) -> int:
+    sch_ir: HardwareIR | None = None
+    if args.schematic:
+        sch_ir = _load_or_extract_ir(args.schematic, False, None, None, None)
+
+    report = place_pcb_components(
+        source=args.source,
+        live=args.live,
+        apply_live=args.apply_live,
+        import_changes=args.import_changes,
+        session_id=args.session,
+        project_hint=args.project,
+        pcb_name=args.pcb,
+        schematic_ir=sch_ir,
+        board_width_mm=args.board_width,
+        board_height_mm=args.board_height,
+        out_dir=args.out,
+    )
+    rendered = (
+        report.to_markdown()
+        if args.format == "markdown"
+        else json.dumps(report.to_dict(), ensure_ascii=False, indent=2) + "\n"
+    )
+    print(rendered, end="")
+    return 0
+
+
 def cmd_mcp(_args: argparse.Namespace) -> int:
     return serve_stdio()
 
@@ -566,6 +594,24 @@ def build_parser() -> argparse.ArgumentParser:
     pa.add_argument("--format", choices=("json", "markdown"), default="markdown")
     pa.add_argument("--out", "-o", help="Optional report output path")
     pa.set_defaults(func=cmd_pcb_audit)
+
+    pp = sub.add_parser(
+        "pcb-place",
+        help="Net-aware modular PCB room pre-placement (zero courtyard overlap, tight decoupling/crystal placement; dry-run or --apply-live)",
+    )
+    pp.add_argument("--source", "-s", help="Offline .eprj3 folder, .epcb2 file, or PCB snapshot .json")
+    pp.add_argument("--live", action="store_true", help="Inspect live PCB open in running JLCEDA Pro window")
+    pp.add_argument("--apply-live", action="store_true", help="Apply computed placement directly to live JLCEDA Pro PCB and run before/after pcb-audit")
+    pp.add_argument("--import-changes", action="store_true", help="Call PCB_Document.importChanges() before placing footprints")
+    pp.add_argument("--session", help="Explicit live JLCEDA Pro sessionId")
+    pp.add_argument("--project", help="Target JLCEDA Pro window title/path substring")
+    pp.add_argument("--pcb", help="Optional PCB document name substring")
+    pp.add_argument("--schematic", help="Optional schematic (.eprj3/.net/IR .json) for net-aware room grouping")
+    pp.add_argument("--board-width", type=float, help="Optional target board width in mm (auto-sized if omitted)")
+    pp.add_argument("--board-height", type=float, help="Optional target board height in mm (auto-sized if omitted)")
+    pp.add_argument("--out", "-o", help="Optional directory to save pcb_place.js and pcb_place_report.json")
+    pp.add_argument("--format", choices=("json", "markdown"), default="markdown")
+    pp.set_defaults(func=cmd_pcb_place)
 
     mcp = sub.add_parser("mcp", help="Run PinSync-EDA as a native stdio MCP (Model Context Protocol) server")
     mcp.set_defaults(func=cmd_mcp)
