@@ -195,3 +195,31 @@ parts:
     category: connector
     jlcpcb_basic: false
     description: 6-pin 2.54mm through-hole header (SPI/I2S)
+  SW_MSK12C02:
+    lcsc: C431540
+    value: MSK12C02
+    footprint: SW-TH_MSK12C02
+    category: switch
+    jlcpcb_basic: false
+    description: SPDT horizontal slide power switch (3-pin + shield, Route-A baseboard)
+  HDR_F_4P:
+    lcsc: C2718488
+    value: 1x4P Female
+    footprint: HDR-TH_4P-P2.54-V-F
+    category: connector
+    jlcpcb_basic: false
+    description: 4-pin 2.54mm female header socket (OLED / TP4056 / Boost module)
+  HDR_F_5P:
+    lcsc: C50950
+    value: 1x5P Female
+    footprint: HDR-TH_5P-P2.54-V-F
+    category: connector
+    jlcpcb_basic: false
+    description: 5-pin 2.54mm female header socket (EC11 5P encoder module)
+  HDR_F_6P:
+    lcsc: C40877
+    value: 1x6P Female
+    footprint: HDR-TH_6P-P2.54-V-F
+    category: connector
+    jlcpcb_basic: false
+    description: 6-pin 2.54mm female header socket (SPI MicroSD / I2S module)

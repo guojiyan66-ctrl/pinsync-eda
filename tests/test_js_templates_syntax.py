@@ -93,7 +93,7 @@ class TestJsTemplateArchitecture(unittest.TestCase):
             _assert_node_syntax_ok(expanded, label=f"expanded:{rel}")
 
     def test_include_directive_composes_single_source_snippets(self) -> None:
-        for rel in ("synth_schematic.js", "tidy_schematic.js", "relayout_schematic.js"):
+        for rel in ("synth_schematic.js", "synth_baseboard.js", "tidy_schematic.js", "relayout_schematic.js"):
             raw = load_raw_js_template(rel)
             self.assertIn('// @include "snippets/attribute_clearance.js"', raw)
             self.assertIn('// @include "snippets/module_framing.js"', raw)
@@ -107,9 +107,9 @@ class TestJsTemplateArchitecture(unittest.TestCase):
         self.assertIn("dmt_Board.getAllBoardsInfo", synth_raw)
         self.assertIn("(!boards || boards.length === 0)", synth_raw)
 
-        # Stage-1-Source -> Stage-2-Canvas law across all 3 schematic writers:
+        # Stage-1-Source -> Stage-2-Canvas law across all 4 schematic writers:
         # Source-API repositionCollidingComponentAttributes() MUST execute strictly BEFORE Canvas-API sch_PrimitiveAttribute.modify()
-        for rel in ("synth_schematic.js", "tidy_schematic.js", "relayout_schematic.js"):
+        for rel in ("synth_schematic.js", "synth_baseboard.js", "tidy_schematic.js", "relayout_schematic.js"):
             raw = load_raw_js_template(rel)
             idx_attr = raw.find("repositionCollidingComponentAttributes(")
             idx_mod = raw.find("sch_PrimitiveAttribute.modify(")

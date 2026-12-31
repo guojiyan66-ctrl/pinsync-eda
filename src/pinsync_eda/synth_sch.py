@@ -80,6 +80,18 @@ def resolve_lcsc_parts(rules_dir: str | Path | None = None) -> dict[str, str]:
 LCSC_PARTS = resolve_lcsc_parts()
 
 _ESP32_ADC1_PINS = ["GPIO32", "GPIO33", "GPIO34", "GPIO35", "GPIO36", "GPIO39"]
+# Standard 38-Pin ESP32-DevKitC pinout (USB at bottom, left J1A 1..19, right J1B 1..19)
+_ESP32_DEVKIT38_LEFT_GPIO: dict[str, str] = {
+    "GPIO36": "3", "GPIO39": "4", "GPIO34": "5", "GPIO35": "6",
+    "GPIO32": "7", "GPIO33": "8", "GPIO25": "9", "GPIO26": "10",
+    "GPIO27": "11", "GPIO14": "12", "GPIO12": "13", "GPIO13": "15",
+}
+_ESP32_DEVKIT38_RIGHT_GPIO: dict[str, str] = {
+    "GPIO23": "2", "GPIO22": "3", "GPIO1": "4", "GPIO3": "5",
+    "GPIO21": "6", "GPIO19": "8", "GPIO18": "9", "GPIO5": "10",
+    "GPIO17": "11", "GPIO16": "12", "GPIO4": "13", "GPIO0": "14",
+    "GPIO2": "15", "GPIO15": "16",
+}
 _ADC_HINT_RE = re.compile(r"(ADC|VBAT|BATT|ANALOG|SENSE|NTC|POT)", re.IGNORECASE)
 _LED_HINT_RE = re.compile(r"(^|_)LED(\d*$|_)", re.IGNORECASE)
 _ACTUATOR_HINT_RE = re.compile(r"(BUZZER|BEEP|RELAY|MOTOR|SOLENOID|FAN|PUMP)", re.IGNORECASE)
@@ -1528,6 +1540,157 @@ def plan_layout_slots(blocks: list[SynthBlock], *, mcu: str = "esp32-wroom-32") 
     return packed_top + packed_bot + packed_overflow
 
 
+def build_devkit38_pin_maps(
+    signals: list[tuple[str, str, str]],
+    *,
+    include_vbat_adc: bool = False,
+) -> tuple[dict[str, str], dict[str, str], bool]:
+    """Map firmware signals onto standard 38-Pin ESP32 DevKit dual 1x19 headers (J1A Left, J1B Right)."""
+    j1a: dict[str, str] = {"1": "3V3", "14": "GND", "19": "SYS_5V"}
+    j1b: dict[str, str] = {"1": "GND", "7": "GND"}
+    used_gpios: set[str] = set()
+    for net, _role, gpio in signals:
+        g = gpio.upper()
+        used_gpios.add(g)
+        if g in _ESP32_DEVKIT38_LEFT_GPIO:
+            j1a[_ESP32_DEVKIT38_LEFT_GPIO[g]] = net
+        elif g in _ESP32_DEVKIT38_RIGHT_GPIO:
+            j1b[_ESP32_DEVKIT38_RIGHT_GPIO[g]] = net
+    has_vbat_adc = False
+    if include_vbat_adc and "GPIO34" not in used_gpios and "5" not in j1a:
+        j1a["5"] = "VBAT_ADC"
+        has_vbat_adc = True
+    return j1a, j1b, has_vbat_adc
+
+
+def _plan_baseboard_periph_slots(blocks: list[SynthBlock]) -> list[dict[str, Any]]:
+    """Pack Route-A baseboard peripheral modules cleanly into Row 1 (X: 45..1135, Y: 215..425, 20u gutters)."""
+    raw: list[tuple[int, dict[str, Any]]] = []
+    for blk in blocks:
+        if blk.kind in ("i2c_oled_hdr", "i2c_pullups"):
+            if any(it[1]["kind"] == "oled_hdr" for it in raw):
+                continue
+            raw.append(
+                (
+                    10,
+                    {
+                        "kind": "oled_hdr",
+                        "title": "0.96寸 OLED 显示接口",
+                        "designator": "J2",
+                        "min_width": 265,
+                        "weight": 1.0,
+                        "signals": dict(blk.signals),
+                    },
+                )
+            )
+        elif blk.kind == "spi_hdr":
+            raw.append(
+                (
+                    20,
+                    {
+                        "kind": "spi_tf_hdr",
+                        "title": "SPI TF 卡模块接口",
+                        "designator": "J3",
+                        "min_width": 310,
+                        "weight": 1.2,
+                        "signals": dict(blk.signals),
+                    },
+                )
+            )
+        elif blk.kind == "encoder_hdr":
+            raw.append(
+                (
+                    30,
+                    {
+                        "kind": "ec11_hdr",
+                        "title": "EC11 旋钮与硬件消抖",
+                        "designator": "J5",
+                        "min_width": 360,
+                        "weight": 1.5,
+                        "signals": dict(blk.signals),
+                    },
+                )
+            )
+        elif blk.kind == "i2s_hdr":
+            raw.append(
+                (
+                    40,
+                    {
+                        "kind": "i2s_hdr",
+                        "title": "I2S 音频模块接口",
+                        "designator": "J4",
+                        "min_width": 210,
+                        "weight": 0.9,
+                        "signals": dict(blk.signals),
+                    },
+                )
+            )
+        elif blk.kind == "led":
+            raw.append(
+                (
+                    50,
+                    {
+                        "kind": "led",
+                        "title": "状态指示灯电路",
+                        "designator": "",
+                        "min_width": 165,
+                        "weight": 0.7,
+                        "signals": dict(blk.signals),
+                    },
+                )
+            )
+        elif blk.kind == "gpio_hdr":
+            raw.append(
+                (
+                    60,
+                    {
+                        "kind": "gpio_hdr",
+                        "title": _friendly_gpio_title(blk.signals.get("SIG", "GPIO")),
+                        "designator": blk.designators[0] if blk.designators else "H1",
+                        "min_width": 165,
+                        "weight": 0.7,
+                        "signals": dict(blk.signals),
+                    },
+                )
+            )
+
+    raw.sort(key=lambda t: t[0])
+    items = [t[1] for t in raw[:4]]
+    if not items:
+        return []
+    x0, x1, gutter = 45, 1135, 20
+    avail = (x1 - x0) - gutter * (len(items) - 1)
+    tot_min = sum(it["min_width"] for it in items)
+    if tot_min > avail and tot_min > 0:
+        scale = avail / tot_min
+        for it in items:
+            it["min_width"] = max(120, _snap5_int(it["min_width"] * scale))
+        tot_min = sum(it["min_width"] for it in items)
+    slack = max(0, avail - tot_min)
+    tot_w = sum(it["weight"] for it in items) or 1.0
+    cur_x = x0
+    packed: list[dict[str, Any]] = []
+    for idx, it in enumerate(items):
+        if idx == len(items) - 1:
+            end_x = x1
+        else:
+            w = max(it["min_width"], _snap5_int(it["min_width"] + slack * (it["weight"] / tot_w)))
+            rem_min = sum(r["min_width"] for r in items[idx + 1 :]) + gutter * (len(items) - 1 - idx)
+            end_x = min(cur_x + w, x1 - rem_min)
+            end_x = max(cur_x + it["min_width"], _snap5_int(end_x))
+        packed.append(
+            {
+                **it,
+                "min_x": cur_x,
+                "min_y": 215,
+                "max_x": end_x,
+                "max_y": 425,
+            }
+        )
+        cur_x = end_x + gutter
+    return packed
+
+
 def generate_synth_lceda_script(
     *,
     project_name: str,
@@ -1536,11 +1699,38 @@ def generate_synth_lceda_script(
     blocks: list[SynthBlock],
     create_new_project: bool = True,
     drafting_params: dict[str, Any] | None = None,
+    devkit_baseboard: bool = False,
+    with_power: bool = False,
 ) -> str:
     """Generate a runnable 10-grid-aligned JLCEDA Pro v4.1.148 Source API schematic builder."""
     drafting = get_drafting_params(overrides=drafting_params)
-    slots = plan_layout_slots(blocks, mcu=mcu)
     lcsc_parts = resolve_lcsc_parts()
+    if devkit_baseboard:
+        j1a_map, j1b_map, has_vbat_adc = build_devkit38_pin_maps(
+            signals,
+            include_vbat_adc=with_power,
+        )
+        periph_slots = _plan_baseboard_periph_slots(blocks)
+        bb_spec = {
+            "projectLabel": re.sub(r"[^A-Za-z0-9_]", "_", project_name)[:20] or "Baseboard",
+            "slugPrefix": re.sub(r"[^a-z0-9-]", "-", project_name.lower())[:20].strip("-") or "pinsync-bb",
+            "mcu": mcu,
+            "createNewProject": create_new_project,
+            "withPower": with_power,
+            "hasVbatAdc": has_vbat_adc,
+            "lcsc": lcsc_parts,
+            "j1aMap": j1a_map,
+            "j1bMap": j1b_map,
+            "periphSlots": periph_slots,
+        }
+        return render_js_template(
+            "synth_baseboard.js",
+            json_vars={
+                "DRAFTING_JSON": drafting,
+                "SPEC_JSON": bb_spec,
+            },
+        )
+    slots = plan_layout_slots(blocks, mcu=mcu)
     spec = {
         "projectLabel": re.sub(r"[^A-Za-z0-9_]", "_", project_name)[:20] or "SynthBoard",
         "slugPrefix": re.sub(r"[^a-z0-9-]", "-", project_name.lower())[:20].strip("-") or "pinsync-synth",
@@ -1574,6 +1764,7 @@ def synthesize_schematic_from_firmware(
     with_power: bool = False,
     with_clock: bool = False,
     board_ready: bool = False,
+    devkit_baseboard: bool = False,
     defines: dict[str, str] | list[str] | None = None,
     pio_env: str | None = None,
     apply_live: bool = False,
@@ -1636,6 +1827,8 @@ def synthesize_schematic_from_firmware(
         signals=safe_signals,
         blocks=blocks,
         create_new_project=create_new_project,
+        devkit_baseboard=devkit_baseboard,
+        with_power=enable_power,
     )
     script_path = out_root / "synth_schematic.js"
     script_path.write_text(script_text, encoding="utf-8")
@@ -1683,6 +1876,8 @@ def synthesize_schematic_from_firmware(
                     blocks=blocks,
                     create_new_project=False,
                     drafting_params=drafting_overrides,
+                    devkit_baseboard=devkit_baseboard,
+                    with_power=enable_power,
                 )
                 script_path.write_text(script_text, encoding="utf-8")
 

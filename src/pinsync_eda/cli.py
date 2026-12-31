@@ -281,6 +281,7 @@ def cmd_synth_sch(args: argparse.Namespace) -> int:
         with_power=args.with_power,
         with_clock=args.with_clock,
         board_ready=args.board_ready,
+        devkit_baseboard=args.devkit_baseboard,
         defines=args.define,
         pio_env=args.pio_env,
         apply_live=args.apply_live,
@@ -501,6 +502,7 @@ def build_parser() -> argparse.ArgumentParser:
     synth.add_argument("--with-power", action="store_true", help="Include USB-C 16P + 5.1k CC + AMS1117-3.3 5V->3.3V power tree")
     synth.add_argument("--with-clock", action="store_true", help="Include STM32 8MHz crystal or RP2040 12MHz crystal + W25Q128 QSPI Flash")
     synth.add_argument("--board-ready", action="store_true", help="Enable full manufacturable minimum system (--with-power + --with-clock)")
+    synth.add_argument("--devkit-baseboard", action="store_true", help="Route-A plug-in baseboard mode (38P ESP32 dual 1x19 female headers, optional Li-Ion/TP4056/5V-Boost/SS14 power chain, OLED/TF/EC11 RC debounce)")
     synth.add_argument("--define", "-D", action="append", default=[], help="Preprocessor macro definition KEY or KEY=VAL (repeatable)")
     synth.add_argument("--pio-env", help="Optional PlatformIO [env:<name>] for build_flags")
     synth.add_argument("--apply-live", action="store_true", help="Execute builder script directly inside running JLCEDA Pro and verify 0-DRC")

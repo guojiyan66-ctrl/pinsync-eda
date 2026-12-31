@@ -165,6 +165,45 @@ class TestModule2BoardReadySynthAndCatalog(unittest.TestCase):
             self.assertIn("C2913202", js_text)
             _check_js_syntax(js_text)
 
+    def test_devkit_baseboard_route_a_mode_generates_valid_js_and_38p_pinmap(self) -> None:
+        parser = build_parser()
+        ns = parser.parse_args(["synth-sch", "-f", "pins.h", "-o", "out", "--devkit-baseboard", "--with-power"])
+        self.assertTrue(ns.devkit_baseboard)
+        self.assertTrue(ns.with_power)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            fw = Path(tmpdir) / "music_box.ino"
+            fw.write_text(
+                "constexpr uint8_t SD_CS = 5;\n"
+                "constexpr uint8_t SD_SCK = 18;\n"
+                "constexpr uint8_t SD_MOSI = 19;\n"
+                "constexpr uint8_t SD_MISO = 23;\n"
+                "#define ENC_A 32\n"
+                "#define ENC_B 33\n"
+                "#define ENC_SW 25\n"
+                "constexpr uint8_t OLED_SDA = 22;\n"
+                "constexpr uint8_t OLED_SCL = 21;\n",
+                encoding="utf-8",
+            )
+            rep = synthesize_schematic_from_firmware(
+                fw,
+                out_dir=Path(tmpdir) / "out",
+                project_name="LXPlayer_Baseboard",
+                auto_fix_pins=False,
+                with_power=True,
+                devkit_baseboard=True,
+            )
+            js_text = Path(rep.script_path).read_text(encoding="utf-8")
+            self.assertIn("HDR_1X19", js_text)
+            self.assertIn("VBAT_ADC", js_text)
+            self.assertIn("OLED_SDA", js_text)
+            self.assertIn("OLED_SCL", js_text)
+            self.assertIn("SD_MOSI", js_text)
+            self.assertIn("SD_MISO", js_text)
+            self.assertIn("ENC_SW", js_text)
+            self.assertIn("C431540", js_text)  # MSK12C02
+            _check_js_syntax(js_text)
+
 
 if __name__ == "__main__":
     unittest.main()
