@@ -462,7 +462,9 @@ def cmd_pcb_finish(args: argparse.Namespace) -> int:
         pour_layers=pour_layers,
         edge_inset_mm=args.edge_inset,
         tidy_silkscreen=args.tidy_silkscreen,
+        export_preview=args.export_preview,
         export_fab=args.export_fab,
+        force_export_fab=args.force_export_fab,
         out_dir=args.out,
     )
     rendered = (
@@ -662,7 +664,7 @@ def build_parser() -> argparse.ArgumentParser:
     pf.add_argument("--pcb", help="Optional PCB document name substring")
     pf.add_argument("--schematic", help="Optional schematic (.eprj3/.net/IR .json) for post-finish BOM parity audit")
     pf.add_argument("--autoroute", action="store_true", help="Run JLCEDA Pro non-blocking startAutoRouting job and poll until completion")
-    pf.add_argument("--autoroute-mode", choices=("completion", "faster", "ultra_fast"), default="completion")
+    pf.add_argument("--autoroute-mode", choices=("ultra_fast", "completion", "faster"), default="ultra_fast")
     pf.add_argument("--clear-routing", action="store_true", help="Clear existing routing tracks before --autoroute")
     pf.add_argument("--autoroute-timeout", type=int, default=120, help="Autoroute polling timeout in seconds (default 120)")
     pf.add_argument("--pour-gnd", action="store_true", help="Create solid GND copper pours on TOP/BOTTOM inset >=0.4mm from board edge and rebuild")
@@ -670,7 +672,9 @@ def build_parser() -> argparse.ArgumentParser:
     pf.add_argument("--pour-layers", default="1,2", help="Comma-separated copper layer IDs (default 1,2 = TOP,BOTTOM)")
     pf.add_argument("--edge-inset", type=float, default=0.4, help="Copper pour edge inset in mm (default 0.40mm > JLCPCB 0.30mm min)")
     pf.add_argument("--tidy-silkscreen", action="store_true", help="Run standalone PCB silkscreen de-overlap & >=1.0mm legibility pass")
-    pf.add_argument("--export-fab", action="store_true", help="Export JLCPCB fabrication pack (Gerber.zip + PickAndPlace.csv + BOM.csv) to --out/fab/")
+    pf.add_argument("--export-preview", action="store_true", help="Export merged vector PCB preview PDF (`pcb_preview.pdf`) for visual verification")
+    pf.add_argument("--export-fab", action="store_true", help="Export JLCPCB fabrication pack (Gerber.zip + PickAndPlace.csv + BOM.csv) to --out/fab/ (gated by 0 unrouted ratlines)")
+    pf.add_argument("--force-export-fab", action="store_true", help="Bypass unrouted-ratline / collision safety gate when exporting fab pack")
     pf.add_argument("--out", "-o", help="Output directory for fab pack and pcb_finish_report.json")
     pf.add_argument("--format", choices=("json", "markdown"), default="markdown")
     pf.set_defaults(func=cmd_pcb_finish)

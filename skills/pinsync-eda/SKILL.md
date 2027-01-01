@@ -107,22 +107,22 @@ pinsync audit-layout --project <project-name> --format markdown
 ```
 Both `synth-sch --apply-live` and `tidy` automatically enforce the 13-rule electrical + geometry quality gate and run up to 2 **PMARS Refine** auto-heal passes (dynamically tightening margins/gaps and re-verifying) before reporting `converged: true`.
 
-### Step 8: PCB-Side Modular Pre-Placement, Finishing & 10-Rule DFM Audit (`pinsync pcb-place` / `pinsync pcb-finish` / `pinsync pcb-audit`)
-After updating PCB from schematic, automatically organize stacked footprints into zero-overlap functional rooms with HPWL (`0°/90°/180°/270°`) orientation optimization, rounded Board Outline, 4× M3 mounting holes, and silkscreen de-overlap; then pour dual-layer GND planes, run non-blocking autorouting, export JLCPCB Gerber/BOM/CPL fab files, and verify via 10-rule DFM audit:
+### Step 8: PCB-Side Pin-Barycenter Placement, ULTRA_FAST Finishing & 14-Rule DFM Audit (`pinsync pcb-place` / `pinsync pcb-finish` / `pinsync pcb-audit`)
+After updating PCB from schematic, automatically organize stacked footprints using mechanical-edge + pin-barycenter placement (USB-C flush on TOP edge with outward opening, crystal + load capacitors paired directly beside MCU OSC pins, decoupling caps spread across distinct IC VDD pads, perimeter headers along nearest board edge, HPWL `0°/90°/180°/270°` orientation optimization, strictly idempotent rounded Board Outline + 4× M3 corner holes, and board-bounded silkscreen de-overlap); then run `ULTRA_FAST` autorouting (wide power trace class), dual-layer solid GND copper pour (with automatic slot-collision GND track healing), true-scale SVG visual preview, 14-rule DFM audit, and safety-gated JLCPCB Gerber/BOM/CPL export:
 ```bash
-# Live PCB pre-placement + HPWL orientation + rounded board outline + 4x M3 holes + silkscreen tidy:
+# Live PCB pre-placement + USB-C edge flush + crystal/load-cap pairing + HPWL rotation + rounded outline + 4x M3 holes + silkscreen tidy:
 pinsync pcb-place --live --apply-live --import-changes --board-outline --mounting-holes --tidy-silkscreen --project <project-name> --out tmp/pcb_place_out
 
-# Live PCB finishing: dual-layer solid GND pour (inset >=0.4mm), optional --autoroute, and JLCPCB Gerber/BOM/CPL fab pack:
-pinsync pcb-finish --pour-gnd --export-fab --project <project-name> --out tmp/pcb_finish_out
+# Live PCB finishing: ULTRA_FAST autoroute -> dual-layer solid GND pour (inset >=0.4mm) -> SVG preview -> safety-gated JLCPCB Gerber/BOM/CPL pack:
+pinsync pcb-finish --autoroute --clear-routing --pour-gnd --tidy-silkscreen --export-preview --export-fab --project <project-name> --out tmp/pcb_finish_out
 
-# Live JLCEDA Pro PCB audit + schematic BOM parity & room suggestions:
+# Live JLCEDA Pro 14-rule PCB audit + schematic BOM parity & room suggestions:
 pinsync pcb-audit --live --project <project-name> --schematic tmp/ir.json --format markdown
 
 # Offline .eprj3 / .epcb2 PCB DFM audit:
 pinsync pcb-audit --source <path/to/project.eprj3> --format markdown
 ```
-Audits native JLCEDA `pcb_Drc.check` grouped tree, unrouted ratlines, decoupling cap distance to IC VDD pads (`<= 5mm` warn / `12mm` error), crystal proximity (`<= 12mm`), silkscreen-to-pad clearance (`>= 0.15mm`) & legibility (`>= 0.80mm / 0.15mm`), JLCPCB trace/power width (`0.127mm / 0.30mm`), via drill/annular ring (`0.30mm / 0.13mm`), board-edge copper clearance (`>= 0.30mm`), and same-layer courtyard overlaps.
+Audits all 14 JLCPCB rules: native JLCEDA `pcb_Drc.check` grouped tree, unrouted ratlines, decoupling cap distance (`<= 5mm` warn / `12mm` error), crystal proximity (`<= 12mm`), crystal load-cap proximity (`<= 6.5mm` warn / `10mm` error), mounting hole collisions (duplicate holes or hole-to-component hits), edge-mating connector placement (`USB-C/jack <= 4.5mm` from board edge), silkscreen-to-pad clearance (`>= 0.15mm`), silkscreen legibility (`>= 0.80mm / 0.15mm`), silkscreen out-of-board clipping, JLCPCB trace/power width (`0.127mm / 0.30mm`), via drill/annular ring (`0.30mm / 0.13mm`), board-edge copper clearance (`>= 0.30mm`), and same-layer courtyard overlaps. Fab export (`--export-fab`) is automatically blocked if unrouted ratlines or critical mechanical/hole collisions remain unless `--force-export-fab` is explicitly passed.
 
 ### Step 9: Native Zero-Dependency Stdio MCP Server (`pinsync mcp`)
 Expose all 14 PinSync-EDA tools (`pinsync_doctor`, `pinsync_extract`, `pinsync_lint`, `pinsync_diff`, `pinsync_sch_diff`, `pinsync_gen_bsp`, `pinsync_agent_fix`, `pinsync_synth_sch`, `pinsync_search_part`, `pinsync_tidy`, `pinsync_audit_layout`, `pinsync_pcb_audit`, `pinsync_pcb_place`, `pinsync_pcb_finish`) directly to any MCP-compatible host (Antigravity, Claude Code, Codex, Cursor, Trae) via:

@@ -81,6 +81,16 @@ let outlineDrawn = false;
 if (PLAN.drawBoardOutline && PLAN.boardOutline) {
   const bo = PLAN.boardOutline;
   const BOARD_OUTLINE_LAYER = 11;
+  // Clear stale PinSync copper pours whenever redrawing board outline so old-size pours never linger
+  try {
+    const oldPours = (await eda.pcb_PrimitivePour.getAll()) || [];
+    const stalePourIds = oldPours
+      .filter(p => p && typeof p.getState_PourName === 'function' && String(p.getState_PourName() || '').toUpperCase().startsWith('PINSYNC_'))
+      .map(p => p.getState_PrimitiveId());
+    if (stalePourIds.length) {
+      await eda.pcb_PrimitivePour.delete(stalePourIds);
+    }
+  } catch (e) {}
   try {
     const oldPolys = (await eda.pcb_PrimitivePolyline.getAll(undefined, BOARD_OUTLINE_LAYER)) || [];
     if (oldPolys.length) {
@@ -109,19 +119,49 @@ if (PLAN.drawBoardOutline && PLAN.boardOutline) {
   }
 }
 
-// Optional 2: Place 4x M3 non-plated corner mounting holes on EPCB_LayerId.MULTI (12), idempotently
+// Optional 2: Place 4x M3 non-plated corner mounting holes on EPCB_LayerId.MULTI (12), strictly idempotently
 let mountingHolesCreated = 0;
+let mountingHolesDeleted = 0;
 if (Array.isArray(PLAN.mountingHoles) && PLAN.mountingHoles.length > 0) {
   const MULTI_LAYER = 12;
+  // Collect component-owned pad IDs so we NEVER delete a component's own pads
+  const compPadIds = new Set();
+  for (const c of compList) {
+    if (!c || typeof c.getState_PrimitiveId !== 'function') continue;
+    try {
+      const cpads = (await eda.pcb_PrimitiveComponent.getAllPinsByPrimitiveId(c.getState_PrimitiveId())) || [];
+      for (const cp of cpads) {
+        if (cp && typeof cp.getState_PrimitiveId === 'function') {
+          compPadIds.add(String(cp.getState_PrimitiveId()));
+        }
+      }
+    } catch (e) {}
+  }
+
+  // Delete ALL previous standalone MH* mounting holes before creating fresh corner holes
   const existingPads = (await eda.pcb_PrimitivePad.getAll()) || [];
+  const staleHoleIds = [];
+  for (const p of existingPads) {
+    if (!p || typeof p.getState_PrimitiveId !== 'function') continue;
+    const pid = String(p.getState_PrimitiveId());
+    if (compPadIds.has(pid)) continue;
+    const pnum = typeof p.getState_PadNumber === 'function' ? String(p.getState_PadNumber() || '').trim() : '';
+    const pnet = typeof p.getState_Net === 'function' ? String(p.getState_Net() || '').trim() : '';
+    const player = typeof p.getState_Layer === 'function' ? Number(p.getState_Layer()) : 0;
+    if (/^MH\d*$/i.test(pnum) || (player === MULTI_LAYER && !pnet && /^H\d*$/i.test(pnum))) {
+      staleHoleIds.push(pid);
+    }
+  }
+  if (staleHoleIds.length) {
+    try {
+      await eda.pcb_PrimitivePad.delete(staleHoleIds);
+      mountingHolesDeleted = staleHoleIds.length;
+    } catch (e) {}
+  }
+
   for (const h of PLAN.mountingHoles) {
     const hx = Number(h.xMil);
     const hy = Number(h.yMil);
-    const alreadyExists = existingPads.some(p => {
-      if (!p || typeof p.getState_X !== 'function') return false;
-      return Math.hypot(Number(p.getState_X()) - hx, Number(p.getState_Y()) - hy) < 80;
-    });
-    if (alreadyExists) continue;
     const padDia = Number(h.padMil || 228);
     const drillDia = Number(h.drillMil || 126);
     const holePad = await eda.pcb_PrimitivePad.create(
@@ -143,12 +183,43 @@ if (Array.isArray(PLAN.mountingHoles) && PLAN.mountingHoles.length > 0) {
   }
 }
 
-// Optional 3: PCB Silkscreen Auto-Deoverlap & Legibility (`kicad-auto-silkscreen` inspired)
+// Optional 3: PCB Silkscreen Auto-Deoverlap & Legibility (component-anchored, board-bounded, horizontal)
 let silkscreenMovedCount = 0;
 if (PLAN.tidySilkscreen) {
   const rectHit = (a, b) => !(a.maxX <= b.minX || a.minX >= b.maxX || a.maxY <= b.minY || a.minY >= b.maxY);
   const padBoxes = [];
   const compBoundsById = new Map();
+
+  // Compute active board bounds (in mil) so silkscreen ALWAYS stays inside board outline (even in standalone tidy mode)
+  let boardBounds = null;
+  if (PLAN.boardOutline && Number(PLAN.boardOutline.widthMil) > 40 && Number(PLAN.boardOutline.heightMil) > 40) {
+    const bo = PLAN.boardOutline;
+    boardBounds = {
+      minX: Number(bo.minXMil) + 15,
+      minY: Number(bo.minYMil) + 15,
+      maxX: Number(bo.minXMil) + Number(bo.widthMil) - 15,
+      maxY: Number(bo.maxYMil) - 15,
+    };
+  } else {
+    try {
+      const boPolys = (await eda.pcb_PrimitivePolyline.getAll(undefined, 11)) || [];
+      let bMinX = Infinity, bMinY = Infinity, bMaxX = -Infinity, bMaxY = -Infinity;
+      for (const pl of boPolys) {
+        const po = pl && pl.getState_Polygon ? pl.getState_Polygon() : null;
+        const src = po && po.getSource ? po.getSource() : null;
+        if (Array.isArray(src) && src[0] === 'R' && src.length >= 5) {
+          const rx = Number(src[1]), ry = Number(src[2]), rw = Number(src[3]), rh = Number(src[4]);
+          bMinX = Math.min(bMinX, rx);
+          bMaxX = Math.max(bMaxX, rx + rw);
+          bMinY = Math.min(bMinY, ry - rh);
+          bMaxY = Math.max(bMaxY, ry);
+        }
+      }
+      if (Number.isFinite(bMinX) && bMaxX - bMinX > 40 && bMaxY - bMinY > 40) {
+        boardBounds = { minX: bMinX + 15, minY: bMinY + 15, maxX: bMaxX - 15, maxY: bMaxY - 15 };
+      }
+    } catch (e) {}
+  }
 
   const freshIds = (await eda.pcb_PrimitiveComponent.getAllPrimitiveId()) || [];
   const freshComps = freshIds.length ? ((await eda.pcb_PrimitiveComponent.get(freshIds)) || []) : [];
@@ -169,7 +240,7 @@ if (PLAN.tidySilkscreen) {
       const padShape = typeof p.getState_Pad === 'function' ? p.getState_Pad() : null;
       const pw = (Array.isArray(padShape) && Number(padShape[1]) > 0) ? Number(padShape[1]) : 45;
       const ph = (Array.isArray(padShape) && Number(padShape[2]) > 0) ? Number(padShape[2]) : pw;
-      const margin = 10; // ~0.25mm clearance > JLCPCB 0.15mm minimum
+      const margin = 12; // ~0.30mm clearance > JLCPCB 0.15mm minimum
       padBoxes.push({
         minX: px - pw / 2 - margin,
         minY: py - ph / 2 - margin,
@@ -186,7 +257,7 @@ if (PLAN.tidySilkscreen) {
     }
   }
 
-  // Also include standalone mounting-hole / board pads
+  // Also include standalone mounting-hole / board pads with extra keepout margin
   const loosePads = (await eda.pcb_PrimitivePad.getAll()) || [];
   for (const p of loosePads) {
     if (!p || typeof p.getState_X !== 'function') continue;
@@ -195,7 +266,7 @@ if (PLAN.tidySilkscreen) {
     const padShape = typeof p.getState_Pad === 'function' ? p.getState_Pad() : null;
     const pw = (Array.isArray(padShape) && Number(padShape[1]) > 0) ? Number(padShape[1]) : 60;
     const ph = (Array.isArray(padShape) && Number(padShape[2]) > 0) ? Number(padShape[2]) : pw;
-    padBoxes.push({ minX: px - pw / 2 - 10, minY: py - ph / 2 - 10, maxX: px + pw / 2 + 10, maxY: py + ph / 2 + 10 });
+    padBoxes.push({ minX: px - pw / 2 - 14, minY: py - ph / 2 - 14, maxX: px + pw / 2 + 14, maxY: py + ph / 2 + 14 });
   }
 
   const allAttrs = (await eda.pcb_PrimitiveAttribute.getAll()) || [];
@@ -211,44 +282,50 @@ if (PLAN.tidySilkscreen) {
 
     const origFont = Number(a.getState_FontSize() || 40);
     const origLw = Number(a.getState_LineWidth() || 6);
-    const targetFont = Math.max(40, origFont); // >= 1.0mm legible on JLCPCB
-    const targetLw = Math.max(6, origLw);      // >= 0.15mm stroke width
-    const textW = Math.max(targetFont * 0.8, text.length * targetFont * 0.65);
-    const textH = targetFont * 1.1;
+    const origRot = Number(a.getState_Rotation ? a.getState_Rotation() : 0);
+    const targetFont = Math.max(40, Math.min(origFont, 50)); // 1.0 - 1.27mm crisp JLCPCB legibility
+    const targetLw = Math.max(6, origLw);                     // >= 0.15mm stroke width
+    const textW = Math.max(targetFont * 0.85, text.length * targetFont * 0.68);
+    const textH = targetFont * 1.15;
 
     const ax = Number(a.getState_X());
     const ay = Number(a.getState_Y());
     const makeBox = (cx, cy) => ({ minX: cx - textW / 2, minY: cy - textH / 2, maxX: cx + textW / 2, maxY: cy + textH / 2 });
-    const isClear = (box) => !padBoxes.some(pb => rectHit(box, pb)) && !placedSilkBoxes.some(sb => rectHit(box, sb));
-
-    const curBox = makeBox(ax, ay);
-    const needsResize = origFont < 40 || origLw < 6;
-    if (isClear(curBox) && !needsResize) {
-      placedSilkBoxes.push(curBox);
-      continue;
-    }
+    const insideBoard = (box) => !boardBounds || (
+      box.minX >= boardBounds.minX && box.maxX <= boardBounds.maxX &&
+      box.minY >= boardBounds.minY && box.maxY <= boardBounds.maxY
+    );
+    const isClear = (box) => insideBoard(box) && !padBoxes.some(pb => rectHit(box, pb)) && !placedSilkBoxes.some(sb => rectHit(box, sb));
 
     const parentId = typeof a.getState_ParentPrimitiveId === 'function' ? a.getState_ParentPrimitiveId() : null;
     const cb = parentId ? compBoundsById.get(parentId) : null;
+
+    // Always re-anchor near parent component (prevents drifted labels like U2 floating under J1 or rotated 90 deg)
     const candidates = [];
     if (cb) {
-      const gap = textH / 2 + 18;
-      const gapX = textW / 2 + 18;
+      const gapY = textH / 2 + 22;
+      const gapX = textW / 2 + 22;
       candidates.push(
-        [cb.cx, cb.maxY + gap],
-        [cb.cx, cb.minY - gap],
+        [cb.cx, cb.maxY + gapY],
+        [cb.cx, cb.minY - gapY],
         [cb.maxX + gapX, cb.cy],
         [cb.minX - gapX, cb.cy],
-        [cb.cx, cb.maxY + gap + 35],
-        [cb.cx, cb.minY - gap - 35],
-        [cb.maxX + gapX + 35, cb.cy],
-        [cb.minX - gapX - 35, cb.cy],
+        [cb.cx, cb.maxY + gapY + 30],
+        [cb.cx, cb.minY - gapY - 30],
+        [cb.maxX + gapX + 30, cb.cy],
+        [cb.minX - gapX - 30, cb.cy],
+        [cb.maxX + gapX, cb.maxY + gapY],
+        [cb.minX - gapX, cb.maxY + gapY],
+        [cb.maxX + gapX, cb.minY - gapY],
+        [cb.minX - gapX, cb.minY - gapY],
       );
     }
-    for (const r of [30, 55, 80, 110, 150]) {
+    const anchorX = cb ? cb.cx : ax;
+    const anchorY = cb ? cb.cy : ay;
+    for (const r of [40, 70, 100, 135]) {
       for (let k = 0; k < 8; k += 1) {
         const ang = (Math.PI * 2 * k) / 8;
-        candidates.push([ax + Math.cos(ang) * r, ay + Math.sin(ang) * r]);
+        candidates.push([anchorX + Math.cos(ang) * r, anchorY + Math.sin(ang) * r]);
       }
     }
 
@@ -262,19 +339,30 @@ if (PLAN.tidySilkscreen) {
         break;
       }
     }
-    if (chosen || needsResize) {
-      const modOpts = {
+    const curBox = makeBox(ax, ay);
+    const needsResize = origFont < 40 || origLw < 6 || Math.abs(origRot % 360) > 1;
+    if (chosen) {
+      const movedFar = Math.hypot(chosen.x - ax, chosen.y - ay) > 5;
+      if (movedFar || needsResize) {
+        await eda.pcb_PrimitiveAttribute.modify(a.getState_PrimitiveId(), {
+          x: chosen.x,
+          y: chosen.y,
+          fontSize: targetFont,
+          lineWidth: targetLw,
+          rotation: 0,
+          alignMode: 5, // CENTER
+        });
+        silkscreenMovedCount += 1;
+      }
+      placedSilkBoxes.push(chosen.box);
+    } else if (needsResize) {
+      await eda.pcb_PrimitiveAttribute.modify(a.getState_PrimitiveId(), {
         fontSize: targetFont,
         lineWidth: targetLw,
         rotation: 0,
-        alignMode: 5, // CENTER
-      };
-      if (chosen) {
-        modOpts.x = chosen.x;
-        modOpts.y = chosen.y;
-      }
-      await eda.pcb_PrimitiveAttribute.modify(a.getState_PrimitiveId(), modOpts);
-      placedSilkBoxes.push(chosen ? chosen.box : curBox);
+        alignMode: 5,
+      });
+      placedSilkBoxes.push(curBox);
       silkscreenMovedCount += 1;
     } else {
       placedSilkBoxes.push(curBox);
@@ -282,7 +370,7 @@ if (PLAN.tidySilkscreen) {
   }
 }
 
-// If the PCB already has copper pours, rebuild them so moved footprints never leave stale copper overlaps
+// If the PCB still has non-PinSync copper pours, rebuild them so moved footprints never leave stale copper overlaps
 try {
   const existingPours = (await eda.pcb_PrimitivePour.getAll()) || [];
   if (existingPours.length > 0) {
@@ -299,6 +387,7 @@ return {
   movedCount: moved.length,
   skippedCount: skipped.length,
   outlineDrawn,
+  mountingHolesDeleted,
   mountingHolesCreated,
   silkscreenMovedCount,
   moved,

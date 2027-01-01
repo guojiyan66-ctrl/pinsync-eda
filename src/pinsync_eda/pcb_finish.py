@@ -25,8 +25,8 @@ from pinsync_eda.extractors.lceda_cli import (
 )
 from pinsync_eda.ir import HardwareIR
 from pinsync_eda.js_loader import render_js_template
-from pinsync_eda.pcb_audit import audit_live_pcb
-from pinsync_eda.pcb_place import MM_PER_MIL, _mm_to_mil
+from pinsync_eda.pcb_audit import PcbSnapshot, audit_live_pcb, audit_pcb_snapshot
+from pinsync_eda.pcb_place import MM_PER_MIL, _extract_live_pcb_snapshot, _mm_to_mil
 
 
 def build_gnd_pour_rect_mil(
@@ -102,7 +102,10 @@ class PcbFinishReport:
     copper_rebuilt: bool = False
     tidy_silkscreen_requested: bool = False
     silkscreen_moved_count: int = 0
+    export_preview_requested: bool = False
+    preview_pdf_path: str = ""
     export_fab_requested: bool = False
+    fab_blocked_reason: str = ""
     fab_files: dict[str, str] = field(default_factory=dict)
     fab_errors: list[str] = field(default_factory=list)
     after_audit: dict[str, Any] | None = None
@@ -122,7 +125,10 @@ class PcbFinishReport:
             "copper_rebuilt": self.copper_rebuilt,
             "tidy_silkscreen_requested": self.tidy_silkscreen_requested,
             "silkscreen_moved_count": self.silkscreen_moved_count,
+            "export_preview_requested": self.export_preview_requested,
+            "preview_pdf_path": self.preview_pdf_path,
             "export_fab_requested": self.export_fab_requested,
+            "fab_blocked_reason": self.fab_blocked_reason,
             "fab_files": self.fab_files,
             "fab_errors": self.fab_errors,
             "after_audit": self.after_audit,
@@ -143,8 +149,12 @@ class PcbFinishReport:
             lines.append(f"- **GND Copper Pour**: `{len(self.pours_created)}` plane(s) [{layers}] | Rebuilt: `{self.copper_rebuilt}`")
         if self.tidy_silkscreen_requested:
             lines.append(f"- **Silkscreen Auto-Deoverlap**: `{self.silkscreen_moved_count}` text(s) moved/resized")
+        if self.preview_pdf_path:
+            lines.append(f"- **Visual Preview**: `{self.preview_pdf_path}`")
         if self.export_fab_requested:
-            if self.fab_files:
+            if self.fab_blocked_reason:
+                lines.append(f"- **JLCPCB Fab Export BLOCKED (Safety Gate)**: {self.fab_blocked_reason}")
+            elif self.fab_files:
                 lines.append("- **JLCPCB Fab Pack Exported**:")
                 for kind, path in self.fab_files.items():
                     lines.append(f"  - `{kind}`: `{path}`")
@@ -153,13 +163,121 @@ class PcbFinishReport:
         if self.after_audit:
             stats = self.after_audit.get("stats") or {}
             lines.append(
-                f"- **Post-Finish 10-Rule PCB Audit**: "
+                f"- **Post-Finish 14-Rule PCB Audit**: "
                 f"Passed=`{self.after_audit.get('passed')}` | "
                 f"Errors=`{self.after_audit.get('error_count')}` | "
                 f"Warnings=`{self.after_audit.get('warning_count')}` | "
                 f"Unrouted Ratlines=`{stats.get('ratlines', 'N/A')}`"
             )
         return "\n".join(lines) + "\n"
+
+
+def evaluate_fab_export_gate(audit_dict: dict[str, Any] | None) -> str:
+    """Return a non-empty blocking reason if critical PCB DFM/connectivity gates fail before Gerber export."""
+    if not audit_dict:
+        return ""
+    reasons: list[str] = []
+    stats = audit_dict.get("stats") or {}
+    ratlines = int(stats.get("ratlines") or 0)
+    if ratlines > 0:
+        reasons.append(f"{ratlines} unrouted ratline(s) remain")
+    blocking_codes = {
+        "PCB_MOUNTING_HOLE_COLLISION": "mounting hole collision",
+        "PCB_COMPONENT_COURTYARD_OVERLAP": "component courtyard overlap",
+        "PCB_EDGE_CONNECTOR_NOT_AT_EDGE": "edge connector buried inside board",
+        "PCB_CRYSTAL_LOAD_CAP_TOO_FAR": "crystal load capacitor too far",
+    }
+    findings = audit_dict.get("findings") or []
+    for code, label in blocking_codes.items():
+        cnt = sum(1 for f in findings if f.get("code") == code and f.get("severity") == "ERROR")
+        if cnt > 0:
+            reasons.append(f"{cnt} {label} error(s) ({code})")
+    if not reasons:
+        return ""
+    return "; ".join(reasons) + " (fix issues first or pass --force-export-fab to override)"
+
+
+def render_pcb_preview_svg(snapshot: PcbSnapshot) -> str:
+    """Render a zero-dependency, true-scale vector SVG preview of the PCB (outline, holes, tracks, vias, pads, silkscreen)."""
+    bo = snapshot.board_outline
+    if bo is not None:
+        min_x, min_y, max_x, max_y = bo.min_x_mm, bo.min_y_mm, bo.max_x_mm, bo.max_y_mm
+    else:
+        xs = [p.x_mm for p in snapshot.pads] or [0.0, 60.0]
+        ys = [p.y_mm for p in snapshot.pads] or [0.0, 50.0]
+        min_x, max_x = min(xs) - 5.0, max(xs) + 5.0
+        min_y, max_y = min(ys) - 5.0, max(ys) + 5.0
+    pad_m = 4.0
+    w = max(10.0, (max_x - min_x) + pad_m * 2)
+    h = max(10.0, (max_y - min_y) + pad_m * 2)
+    scale = 12.0  # 12 px per mm
+
+    def sx(x: float) -> float:
+        return (x - min_x + pad_m) * scale
+
+    def sy(y: float) -> float:
+        return (max_y - y + pad_m) * scale  # Flip PCB +Y upward to SVG +Y downward
+
+    parts = [
+        f'<svg xmlns="http://www.w3.org/2000/svg" width="{w * scale:.0f}" height="{h * scale:.0f}" viewBox="0 0 {w * scale:.1f} {h * scale:.1f}">',
+        f'<rect width="100%" height="100%" fill="#0f1117"/>',
+    ]
+    if bo is not None:
+        parts.append(
+            f'<rect x="{sx(bo.min_x_mm):.1f}" y="{sy(bo.max_y_mm):.1f}" '
+            f'width="{bo.width_mm * scale:.1f}" height="{bo.height_mm * scale:.1f}" '
+            f'rx="{2.0 * scale:.1f}" fill="#1a241f" stroke="#d946ef" stroke-width="2.5"/>'
+        )
+    # Bottom layer tracks (blue)
+    for t in snapshot.tracks:
+        if t.layer == 2:
+            parts.append(
+                f'<line x1="{sx(t.start_x_mm):.1f}" y1="{sy(t.start_y_mm):.1f}" '
+                f'x2="{sx(t.end_x_mm):.1f}" y2="{sy(t.end_y_mm):.1f}" '
+                f'stroke="#3b82f6" stroke-width="{max(1.8, t.width_mm * scale):.1f}" stroke-linecap="round" opacity="0.85"/>'
+            )
+    # Top layer tracks (red)
+    for t in snapshot.tracks:
+        if t.layer == 1:
+            parts.append(
+                f'<line x1="{sx(t.start_x_mm):.1f}" y1="{sy(t.start_y_mm):.1f}" '
+                f'x2="{sx(t.end_x_mm):.1f}" y2="{sy(t.end_y_mm):.1f}" '
+                f'stroke="#ef4444" stroke-width="{max(1.8, t.width_mm * scale):.1f}" stroke-linecap="round" opacity="0.9"/>'
+            )
+    # Vias
+    for v in snapshot.vias:
+        parts.append(
+            f'<circle cx="{sx(v.x_mm):.1f}" cy="{sy(v.y_mm):.1f}" r="{max(2.0, v.diameter_mm * scale / 2):.1f}" fill="#cbd5e1"/>'
+            f'<circle cx="{sx(v.x_mm):.1f}" cy="{sy(v.y_mm):.1f}" r="{max(1.0, v.hole_mm * scale / 2):.1f}" fill="#0f1117"/>'
+        )
+    # Pads & Mounting Holes
+    for p in snapshot.pads:
+        if not p.component and (p.layer == 12 or p.number.upper().startswith("MH")):
+            r_out = max(p.width_mm, p.height_mm) * scale / 2.0
+            r_in = r_out * 0.55
+            parts.append(
+                f'<circle cx="{sx(p.x_mm):.1f}" cy="{sy(p.y_mm):.1f}" r="{r_out:.1f}" fill="#64748b" stroke="#94a3b8" stroke-width="1.5"/>'
+                f'<circle cx="{sx(p.x_mm):.1f}" cy="{sy(p.y_mm):.1f}" r="{r_in:.1f}" fill="#0f1117"/>'
+                f'<text x="{sx(p.x_mm):.1f}" y="{sy(p.y_mm) + 4:.1f}" fill="#f8fafc" font-size="11" font-family="monospace" text-anchor="middle">{p.number}</text>'
+            )
+        else:
+            pw = max(2.5, p.width_mm * scale)
+            ph = max(2.5, p.height_mm * scale)
+            color = "#eab308" if p.layer == 12 else ("#f87171" if p.layer == 1 else "#60a5fa")
+            parts.append(
+                f'<rect x="{sx(p.x_mm) - pw / 2:.1f}" y="{sy(p.y_mm) - ph / 2:.1f}" '
+                f'width="{pw:.1f}" height="{ph:.1f}" rx="1.5" fill="{color}" stroke="#1e293b" stroke-width="0.6"/>'
+            )
+    # Silkscreen designators
+    for st in snapshot.silk_texts:
+        txt = st.text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+        fsize = max(10.0, st.height_mm * scale * 0.95)
+        parts.append(
+            f'<text x="{sx(st.x_mm):.1f}" y="{sy(st.y_mm) + fsize * 0.35:.1f}" '
+            f'fill="#fde047" font-size="{fsize:.1f}" font-family="monospace" font-weight="bold" text-anchor="middle">{txt}</text>'
+        )
+    parts.append("</svg>\n")
+    return "\n".join(parts)
 
 
 def finish_live_pcb(
@@ -169,7 +287,7 @@ def finish_live_pcb(
     pcb_name: str | None = None,
     schematic_ir: HardwareIR | None = None,
     autoroute: bool = False,
-    autoroute_mode: str = "completion",
+    autoroute_mode: str = "ultra_fast",
     clear_routing: bool = False,
     autoroute_timeout_s: int = 120,
     pour_gnd: bool = False,
@@ -177,11 +295,13 @@ def finish_live_pcb(
     pour_layers: list[int] | None = None,
     edge_inset_mm: float = 0.4,
     tidy_silkscreen: bool = False,
+    export_preview: bool = False,
     export_fab: bool = False,
+    force_export_fab: bool = False,
     out_dir: str | Path | None = None,
     timeout_s: int = 60,
 ) -> PcbFinishReport:
-    """Execute live JLCEDA Pro PCB finishing pipeline (autoroute -> GND pour -> silkscreen -> Gerber/BOM/CPL -> audit)."""
+    """Execute live JLCEDA Pro PCB finishing pipeline (clear pours -> autoroute -> GND pour -> silkscreen -> 14-rule audit -> preview/fab)."""
     binary = detect_eda_binary()
     if not binary:
         raise RuntimeError("lceda-pro / easyeda-pro not found on PATH.")
@@ -203,20 +323,28 @@ def finish_live_pcb(
         autoroute_requested=autoroute,
         pour_gnd_requested=pour_gnd,
         tidy_silkscreen_requested=tidy_silkscreen,
+        export_preview_requested=export_preview,
         export_fab_requested=export_fab,
     )
 
-    # 1. Optional Non-Blocking Autorouting (official startAutoRouting + getAutoJobStatus poll loop)
+    # 1. Optional Non-Blocking Autorouting (clear stale PinSync pours first; ignore GND when pour_gnd=True!)
     if autoroute:
+        if pour_gnd:
+            try:
+                clear_p_js = generate_pcb_finish_script({"action": "clear_pours", "pcbName": pcb_name or ""})
+                _invoke_pcb_js(binary, target_session, clear_p_js, timeout_s=30)
+            except Exception:
+                pass
         t0 = time.monotonic()
-        start_js = generate_pcb_finish_script(
-            {
-                "action": "autoroute_start",
-                "pcbName": pcb_name or "",
-                "mode": autoroute_mode,
-                "clearExisting": clear_routing,
-            }
-        )
+        start_opts: dict[str, Any] = {
+            "action": "autoroute_start",
+            "pcbName": pcb_name or "",
+            "mode": autoroute_mode,
+            "clearExisting": clear_routing,
+        }
+        if pour_gnd and pour_net:
+            start_opts["ignoreNets"] = [pour_net]
+        start_js = generate_pcb_finish_script(start_opts)
         start_res = _invoke_pcb_js(binary, target_session, start_js, timeout_s=timeout_s)
         report.project_name = str(start_res.get("projectName", report.project_name))
         report.pcb_name = str(start_res.get("pcbName", report.pcb_name))
@@ -247,7 +375,6 @@ def finish_live_pcb(
                     final_state = state_str
                     break
             if final_state == "running":
-                # Cancel cleanly so JLCEDA isn't left running an orphan autoroute job
                 cancel_js = generate_pcb_finish_script(
                     {"action": "autoroute_cancel", "pcbName": report.pcb_name, "jobId": job_id}
                 )
@@ -276,7 +403,7 @@ def finish_live_pcb(
         report.pours_created = list(pour_res.get("createdPours") or [])
         report.copper_rebuilt = bool(pour_res.get("rebuilt", False))
 
-    # 3. Optional Standalone Silkscreen Auto-Deoverlap (reuses pcb_place.js silkscreen pass with 0 moves)
+    # 3. Optional Standalone Silkscreen Auto-Deoverlap
     if tidy_silkscreen:
         silk_js = render_js_template(
             "pcb_place.js",
@@ -296,46 +423,60 @@ def finish_live_pcb(
         report.pcb_name = str(silk_res.get("pcbName", report.pcb_name))
         report.silkscreen_moved_count = int(silk_res.get("silkscreenMovedCount", 0))
 
-    # 4. Optional JLCPCB Manufacturing Pack Export (Gerber.zip + PickAndPlace.csv + BOM.csv)
-    if export_fab:
-        fab_root = (Path(out_dir) / "fab") if out_dir else (Path.cwd() / "tmp" / "fab")
-        fab_root.mkdir(parents=True, exist_ok=True)
-        fab_js = generate_pcb_finish_script(
-            {
-                "action": "export_fab",
-                "pcbName": report.pcb_name or pcb_name or "",
-            }
-        )
-        fab_res = _invoke_pcb_js(binary, target_session, fab_js, timeout_s=max(timeout_s, 90))
-        report.project_name = str(fab_res.get("projectName", report.project_name))
-        report.pcb_name = str(fab_res.get("pcbName", report.pcb_name))
-        report.fab_errors = list(fab_res.get("errors") or [])
-        for key, b64_field, name_field, default_ext in [
-            ("gerber", "gerberB64", "gerberName", ".zip"),
-            ("pick_and_place", "cplB64", "cplName", ".csv"),
-            ("bom", "bomB64", "bomName", ".csv"),
-        ]:
-            raw_b64 = str(fab_res.get(b64_field) or "")
-            if raw_b64:
-                fname = Path(str(fab_res.get(name_field) or f"{key}{default_ext}")).name
-                if not fname.lower().endswith(default_ext):
-                    fname = f"{fname}{default_ext}"
-                target_path = fab_root / fname
-                target_path.write_bytes(base64.b64decode(raw_b64))
-                report.fab_files[key] = str(target_path).replace("\\", "/")
-
-    # 5. Final 10-Rule PCB DFM Audit
-    after_rep = audit_live_pcb(
-        session_id=target_session,
+    # 4. Extract live snapshot & run 14-Rule PCB DFM Audit BEFORE fab export so safety gate can protect Gerber generation
+    live_snap = _extract_live_pcb_snapshot(
+        binary,
+        target_session,
         pcb_name=report.pcb_name or pcb_name,
-        schematic_ir=schematic_ir,
-        timeout_s=timeout_s,
+        timeout_s=max(timeout_s, 120),
     )
+    after_rep = audit_pcb_snapshot(live_snap, schematic_ir=schematic_ir)
     report.after_audit = after_rep.to_dict()
     if not report.project_name:
         report.project_name = after_rep.project_name
     if not report.pcb_name:
         report.pcb_name = after_rep.pcb_name
+
+    # 5. Optional Visual Preview SVG Export (instant, zero-hang true-scale vector inspection)
+    if export_preview:
+        prev_root = Path(out_dir) if out_dir else (Path.cwd() / "tmp")
+        prev_root.mkdir(parents=True, exist_ok=True)
+        svg_file = prev_root / "pcb_preview.svg"
+        svg_file.write_text(render_pcb_preview_svg(live_snap), encoding="utf-8")
+        report.preview_pdf_path = str(svg_file).replace("\\", "/")
+
+    # 6. Optional JLCPCB Manufacturing Pack Export (gated by unrouted-ratline & critical collision check!)
+    if export_fab:
+        blocked = evaluate_fab_export_gate(report.after_audit) if not force_export_fab else ""
+        if blocked:
+            report.fab_blocked_reason = blocked
+            report.fab_errors.append(f"blocked: {blocked}")
+        else:
+            fab_root = (Path(out_dir) / "fab") if out_dir else (Path.cwd() / "tmp" / "fab")
+            fab_root.mkdir(parents=True, exist_ok=True)
+            fab_js = generate_pcb_finish_script(
+                {
+                    "action": "export_fab",
+                    "pcbName": report.pcb_name or pcb_name or "",
+                }
+            )
+            fab_res = _invoke_pcb_js(binary, target_session, fab_js, timeout_s=max(timeout_s, 90))
+            report.project_name = str(fab_res.get("projectName", report.project_name))
+            report.pcb_name = str(fab_res.get("pcbName", report.pcb_name))
+            report.fab_errors = list(fab_res.get("errors") or [])
+            for key, b64_field, name_field, default_ext in [
+                ("gerber", "gerberB64", "gerberName", ".zip"),
+                ("pick_and_place", "cplB64", "cplName", ".csv"),
+                ("bom", "bomB64", "bomName", ".csv"),
+            ]:
+                raw_b64 = str(fab_res.get(b64_field) or "")
+                if raw_b64:
+                    fname = Path(str(fab_res.get(name_field) or f"{key}{default_ext}")).name
+                    if not fname.lower().endswith(default_ext):
+                        fname = f"{fname}{default_ext}"
+                    target_path = fab_root / fname
+                    target_path.write_bytes(base64.b64decode(raw_b64))
+                    report.fab_files[key] = str(target_path).replace("\\", "/")
 
     if out_dir:
         out_root = Path(out_dir)

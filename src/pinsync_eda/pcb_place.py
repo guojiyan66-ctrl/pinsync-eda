@@ -390,6 +390,8 @@ def _optimize_orientations_hpwl(
     pads_by_comp: dict[str, list[PcbPad]],
     reserved_boxes: list[tuple[float, float, float, float]],
     safe_bounds: tuple[float, float, float, float],
+    *,
+    locked_des: set[str] | None = None,
 ) -> tuple[float, float, int]:
     """Greedy 0/90/180/270-degree orientation optimizer minimizing signal-net HPWL with 0 courtyard overlap.
 
@@ -402,6 +404,7 @@ def _optimize_orientations_hpwl(
     min_bx, min_by, max_bx, max_by = safe_bounds
     cur_hpwl = before_hpwl
     rotated_count = 0
+    locked = locked_des or set()
 
     def item_box(it: PcbPlacementItem, rot: float) -> tuple[float, float, float, float]:
         quarter = int(round((rot - it.rotation) / 90.0)) % 2 != 0
@@ -411,7 +414,7 @@ def _optimize_orientations_hpwl(
 
     for idx, item in enumerate(placements):
         comp = comp_map.get(item.designator)
-        if comp is None:
+        if comp is None or item.designator in locked:
             continue
         # Keep edge USB-C connectors & MCUs in their primary orientation for mechanical / fanout symmetry
         fp_blob = f"{comp.name} {comp.footprint}".upper()
@@ -440,7 +443,7 @@ def _optimize_orientations_hpwl(
             cand_box = item_box(item, cand_rot)
             if cand_box[0] < min_bx or cand_box[2] > max_bx or cand_box[1] < min_by or cand_box[3] > max_by:
                 continue
-            if any(_boxes_overlap(cand_box, ob, pad_mm=0.6) for ob in other_boxes):
+            if any(_boxes_overlap(cand_box, ob, pad_mm=1.2) for ob in other_boxes):
                 continue
             item.rotation = cand_rot
             cand_hpwl = _compute_signal_hpwl_mm(placements, comp_map, pads_by_comp)
@@ -459,6 +462,80 @@ def _optimize_orientations_hpwl(
     return (before_hpwl, cur_hpwl, rotated_count)
 
 
+def _is_usb_or_edge_jack(comp: PcbComponent, pads: list[PcbPad]) -> bool:
+    """Detect mechanical board-edge mating connectors (USB-C, Micro-USB, audio/DC jack, SD, RJ45)."""
+    blob = f"{comp.name} {comp.footprint}".upper()
+    if any(k in blob for k in ("USB-C", "TYPE-C", "USB_C", "MICRO-USB", "USB-B", "RJ45", "HDMI", "DC_JACK", "AUDIO_JACK", "TF_CARD", "SD_CARD")):
+        return True
+    # Also detect by characteristic Type-C pad naming (VBUS + CC1/CC2 or D+/D- with >= 6 pads)
+    nets = {p.net.strip().upper() for p in pads if p.net}
+    if comp.designator.strip().upper().startswith(("J", "USB", "CN")) and len(pads) >= 8:
+        if ("CC1" in nets or "CC2" in nets) or ("VBUS_5V" in nets and ("USB_DP" in nets or "D+" in nets)):
+            return True
+    return False
+
+
+def _detect_usb_top_edge_rotation(comp: PcbComponent, pads: list[PcbPad]) -> float:
+    """Compute rotation (0/90/180/270) so a USB-C / edge jack's mating opening faces +Y (TOP board edge) and SMT pins face inward (-Y)."""
+    if len(pads) < 4:
+        return 0.0
+    xs = [p.x_mm for p in pads]
+    ys = [p.y_mm for p in pads]
+    cx = (min(xs) + max(xs)) / 2.0
+    cy = (min(ys) + max(ys)) / 2.0
+    # Signal pads (non-GND or non-shield SMT pads on layer 1/2) sit on the INWARD side opposite the plug opening
+    sig_pads = [p for p in pads if p.layer in (1, 2) and p.net.strip().upper() not in {"", "GND", "SHIELD"}]
+    if not sig_pads:
+        sig_pads = [p for p in pads if p.layer in (1, 2)]
+    if not sig_pads:
+        return 0.0
+    sx = sum(p.x_mm for p in sig_pads) / len(sig_pads)
+    sy = sum(p.y_mm for p in sig_pads) / len(sig_pads)
+    # Vector from component bbox center to signal pins (points INWARD)
+    vx, vy = sx - cx, sy - cy
+    # Normalize to local (unrotated) direction by undoing comp.rotation
+    rad0 = math.radians(-comp.rotation)
+    lvx = vx * math.cos(rad0) - vy * math.sin(rad0)
+    lvy = vx * math.sin(rad0) + vy * math.cos(rad0)
+    # We want signal pins to point -Y (downward, inward from TOP edge)
+    best_rot = 0.0
+    best_score = -1e9
+    for cand in (0.0, 90.0, 180.0, 270.0):
+        rad = math.radians(cand)
+        rx = lvx * math.cos(rad) - lvy * math.sin(rad)
+        ry = lvx * math.sin(rad) + lvy * math.cos(rad)
+        # Want ry as negative as possible (inward), rx near 0
+        score = -ry - abs(rx) * 0.2
+        if score > best_score:
+            best_score = score
+            best_rot = cand
+    return best_rot
+
+
+def _crystal_load_caps(
+    xtal_des: str,
+    comp_map: dict[str, PcbComponent],
+    pads_by_comp: dict[str, list[PcbPad]],
+) -> list[tuple[str, str]]:
+    """Return [(cap_designator, shared_osc_net), ...] for capacitors directly tied to a crystal's signal nets."""
+    xtal_nets = {
+        p.net.strip().upper()
+        for p in pads_by_comp.get(xtal_des, [])
+        if p.net and not _is_power_net(p.net) and not _is_ground_net(p.net)
+    }
+    if not xtal_nets:
+        return []
+    matched: list[tuple[str, str]] = []
+    for des, comp in sorted(comp_map.items()):
+        if not des.upper().startswith("C"):
+            continue
+        cnets = {p.net.strip().upper() for p in pads_by_comp.get(des, []) if p.net}
+        shared = sorted(cnets & xtal_nets)
+        if shared:
+            matched.append((des, shared[0]))
+    return matched
+
+
 def plan_pcb_room_placement(
     snapshot: PcbSnapshot,
     *,
@@ -472,7 +549,18 @@ def plan_pcb_room_placement(
     mounting_holes: bool = False,
     tidy_silkscreen: bool = False,
 ) -> PcbPlacementReport:
-    """Compute a deterministic, zero-overlap, net-aware modular PCB pre-placement plan."""
+    """Compute a deterministic, zero-overlap, pin-barycenter modular PCB pre-placement plan.
+
+    Key engineering guarantees:
+    - Board-edge USB-C / power jacks snap flush to the TOP board edge with mating opening outward.
+    - Primary MCU sits centered with clean radial routing channels on all 4 sides.
+    - Crystals snap directly facing the MCU's ACTUAL OSC_IN/OSC_OUT pads, with crystal load
+      capacitors immediately paired beside the crystal (<= 4.5 mm loop).
+    - Decoupling capacitors spread across distinct IC power pads (<= 5 mm loop).
+    - External headers/connectors snap cleanly to their nearest perimeter board edge clear of M3 holes.
+    - Remaining peripherals & passives cluster via iterative signal-net pin-barycenter attraction
+      (zero left-cramped/right-empty imbalance) followed by 0/90/180/270-deg HPWL optimization.
+    """
     pads_by_comp: dict[str, list[PcbPad]] = {}
     for pad in snapshot.pads:
         if pad.component:
@@ -484,12 +572,16 @@ def plan_pcb_room_placement(
         for des, comp in comp_map.items()
     }
 
-    # Determine board box (reuse existing outline if sufficiently large; otherwise size comfortably for all parts)
-    total_area = sum((w + 2.5) * (h + 2.5) for w, h in sizes.values())
-    auto_w = max(55.0, math.ceil(math.sqrt(total_area * 2.8) / 5.0) * 5.0)
-    auto_h = max(45.0, math.ceil((total_area * 2.8 / auto_w) / 5.0) * 5.0)
+    # Determine board box: when drawing a fresh outline without explicit dims, compute clean ~1.18:1 aspect box at (0,0)
+    total_area = sum((w + 2.6) * (h + 2.6) for w, h in sizes.values())
+    auto_w = max(55.0, math.ceil(math.sqrt(total_area * 2.5 * 1.18) / 5.0) * 5.0)
+    auto_h = max(45.0, math.ceil((total_area * 2.5 / auto_w) / 5.0) * 5.0)
 
-    if snapshot.board_outline is not None:
+    if draw_board_outline:
+        ox, oy = 0.0, 0.0
+        bw = board_width_mm or auto_w
+        bh = board_height_mm or auto_h
+    elif snapshot.board_outline is not None:
         ox = snapshot.board_outline.min_x_mm
         oy = snapshot.board_outline.min_y_mm
         bw = board_width_mm or max(snapshot.board_outline.width_mm, auto_w)
@@ -511,7 +603,6 @@ def plan_pcb_room_placement(
         if schematic_ir is not None
         else _infer_rooms_from_pcb(snapshot, pads_by_comp)
     )
-    # Keep only designators that actually exist in the PCB snapshot, and append any unmatched PCB parts
     seen_in_rooms: set[str] = set()
     clean_rooms: list[dict[str, Any]] = []
     for r in rooms:
@@ -524,20 +615,25 @@ def plan_pcb_room_placement(
     if leftovers:
         clean_rooms.append({"room": "Misc Components", "components": leftovers})
 
+    room_of_des: dict[str, str] = {}
+    for r in clean_rooms:
+        for d in r["components"]:
+            room_of_des[d] = r["room"]
+
     placed_boxes: list[tuple[float, float, float, float]] = []
     reserved_boxes: list[tuple[float, float, float, float]] = []
     hole_specs: list[dict[str, float]] = []
+    hole_inset = max(4.5, edge_margin_mm + 1.5)
     if mounting_holes:
-        # Reserve 4 corner M3 mounting holes (3.2 mm drill, 5.8 mm pad, 4.5 mm corner inset)
-        inset = max(4.5, edge_margin_mm + 1.5)
+        # Reserve 4 corner M3 mounting holes (3.2 mm drill, 5.8 mm pad, 3.8 mm keepout half-width)
         hole_coords = [
-            (ox + inset, oy + inset),
-            (ox + bw - inset, oy + inset),
-            (ox + inset, oy + bh - inset),
-            (ox + bw - inset, oy + bh - inset),
+            (ox + hole_inset, oy + hole_inset),
+            (ox + bw - hole_inset, oy + hole_inset),
+            (ox + hole_inset, oy + bh - hole_inset),
+            (ox + bw - hole_inset, oy + bh - hole_inset),
         ]
         for idx_h, (hx, hy) in enumerate(hole_coords, start=1):
-            hbox = (hx - 3.3, hy - 3.3, hx + 3.3, hy + 3.3)
+            hbox = (hx - 3.8, hy - 3.8, hx + 3.8, hy + 3.8)
             placed_boxes.append(hbox)
             reserved_boxes.append(hbox)
             hole_specs.append(
@@ -551,16 +647,46 @@ def plan_pcb_room_placement(
                     "padMil": _mm_to_mil(5.8),
                 }
             )
+
     placements: list[PcbPlacementItem] = []
     placed_pos: dict[str, tuple[float, float]] = {}
+    placed_rot: dict[str, float] = {}
+    placed_pads_by_net: dict[str, list[tuple[str, float, float]]] = {}
+    locked_rotation_des: set[str] = set()
 
-    def place_one(des: str, room_name: str, tx: float, ty: float, rot: float, reason: str, pad_mm: float = 1.0) -> None:
+    def _effective_wh(des: str, rot: float) -> tuple[float, float]:
+        w, h = sizes[des]
+        comp = comp_map[des]
+        quarter = int(round((rot - comp.rotation) / 90.0)) % 2 != 0
+        return (h, w) if quarter else (w, h)
+
+    def place_one(
+        des: str,
+        room_name: str,
+        tx: float,
+        ty: float,
+        rot: float,
+        reason: str,
+        *,
+        pad_mm: float = 1.3,
+        custom_bounds: tuple[float, float, float, float] | None = None,
+        lock_rot: bool = False,
+    ) -> None:
         if des in placed_pos or des not in comp_map:
             return
-        w, h = sizes[des]
-        cx, cy = _find_non_overlapping_pos(tx, ty, w, h, placed_boxes, bounds=safe_bounds, pad_mm=pad_mm)
+        w, h = _effective_wh(des, rot)
+        bnds = custom_bounds or safe_bounds
+        cx, cy = _find_non_overlapping_pos(tx, ty, w, h, placed_boxes, bounds=bnds, pad_mm=pad_mm)
         placed_boxes.append((cx - w / 2.0, cy - h / 2.0, cx + w / 2.0, cy + h / 2.0))
         placed_pos[des] = (cx, cy)
+        placed_rot[des] = rot
+        if lock_rot:
+            locked_rotation_des.add(des)
+        comp = comp_map[des]
+        for p in pads_by_comp.get(des, []):
+            if p.net:
+                px, py = _rotated_pad_xy(comp, p, cx, cy, rot)
+                placed_pads_by_net.setdefault(p.net.strip().upper(), []).append((des, px, py))
         placements.append(
             PcbPlacementItem(
                 designator=des,
@@ -576,162 +702,338 @@ def plan_pcb_room_placement(
             )
         )
 
-    # 1. Place Primary MCU(s) at board center first so satellites (crystal + decoupling caps) snap tightly around it
-    center_x = ox + bw * 0.52
-    center_y = oy + bh * 0.54
+    def _signal_barycenter(des: str, *, include_power_weight: float = 0.08) -> tuple[float, float] | None:
+        wx, wy, wsum = 0.0, 0.0, 0.0
+        for p in pads_by_comp.get(des, []):
+            net_u = p.net.strip().upper()
+            if not net_u or _is_ground_net(net_u):
+                continue
+            pts = placed_pads_by_net.get(net_u, [])
+            if not pts:
+                continue
+            weight = include_power_weight if _is_power_net(net_u) else 1.0
+            for _, px, py in pts:
+                wx += px * weight
+                wy += py * weight
+                wsum += weight
+        if wsum <= 0.0:
+            return None
+        return (wx / wsum, wy / wsum)
+
+    # 1. Place Edge-Mating Power/USB Connectors (Type-C / Micro-USB / Jacks) FLUSH on TOP board edge
+    edge_jacks = [
+        d for d in sorted(comp_map)
+        if _is_usb_or_edge_jack(comp_map[d], pads_by_comp.get(d, []))
+    ]
+    jack_cursor_x = ox + hole_inset + 9.5
+    for d in edge_jacks:
+        target_rot = _detect_usb_top_edge_rotation(comp_map[d], pads_by_comp.get(d, []))
+        w, h = _effective_wh(d, target_rot)
+        # Flush on TOP edge: receptacle lip aligns with board edge (oy + bh), SMT pins sit cleanly inside
+        tx = max(jack_cursor_x + w / 2.0, ox + bw * 0.28)
+        ty = oy + bh - h / 2.0 + 0.6
+        top_edge_bounds = (
+            ox + hole_inset + 4.5,
+            oy + edge_margin_mm,
+            ox + bw - hole_inset - 4.5,
+            oy + bh + 1.5,
+        )
+        place_one(
+            d,
+            room_of_des.get(d, "1. Power & Regulation"),
+            tx,
+            ty,
+            target_rot,
+            f"Edge-mating connector flush on TOP board edge (rot {target_rot:.0f}° opening outward)",
+            pad_mm=1.6,
+            custom_bounds=top_edge_bounds,
+            lock_rot=True,
+        )
+        jack_cursor_x = placed_pos[d][0] + w / 2.0 + 4.0
+
+    # 2. Place Primary MCU(s) at board center with generous radial routing channels
+    center_x = ox + bw * 0.50
+    center_y = oy + bh * 0.50
     mcu_des_list = [d for d, c in comp_map.items() if _is_mcu_component(c, pads_by_comp)]
     for idx, mcu_d in enumerate(sorted(mcu_des_list)):
         place_one(
             mcu_d,
-            "MCU Core",
+            "2. MCU Core & Decoupling",
             center_x + idx * 22.0,
             center_y,
             0.0,
-            "Primary MCU centered for shortest radial fanout",
-            pad_mm=1.2,
+            "Primary MCU centered for balanced radial fanout",
+            pad_mm=2.2,
+            lock_rot=True,
         )
 
     primary_mcu = mcu_des_list[0] if mcu_des_list else None
     mcu_xy = placed_pos.get(primary_mcu, (center_x, center_y)) if primary_mcu else (center_x, center_y)
     mcu_wh = sizes.get(primary_mcu, (10.0, 10.0)) if primary_mcu else (10.0, 10.0)
 
-    # 2. Snap Crystals tightly next to Primary MCU (<= 7 mm -> satisfies 12 mm DFM gate!)
+    # 3. Snap Crystals directly facing the MCU's ACTUAL OSC pins + immediately pair Crystal Load Caps!
     crystals = [d for d, c in comp_map.items() if _is_crystal(c) and d not in placed_pos]
-    for idx, xtal_d in enumerate(sorted(crystals)):
+    for xtal_d in sorted(crystals):
         xw, xh = sizes[xtal_d]
-        tx = mcu_xy[0] - (mcu_wh[0] / 2.0 + xw / 2.0 + 1.8)
-        ty = mcu_xy[1] + (idx * (xh + 2.0))
+        osc_bc = _signal_barycenter(xtal_d, include_power_weight=0.0)
+        if osc_bc is not None:
+            dx = osc_bc[0] - mcu_xy[0]
+            dy = osc_bc[1] - mcu_xy[1]
+            if abs(dy) >= abs(dx):
+                sy = 1.0 if dy >= 0 else -1.0
+                tx = osc_bc[0]
+                ty = osc_bc[1] + sy * (xh / 2.0 + 3.2)
+                ux, uy = 0.0, sy
+            else:
+                sx = 1.0 if dx >= 0 else -1.0
+                tx = osc_bc[0] + sx * (xw / 2.0 + 3.2)
+                ty = osc_bc[1]
+                ux, uy = sx, 0.0
+        else:
+            tx = mcu_xy[0] - (mcu_wh[0] / 2.0 + xw / 2.0 + 3.0)
+            ty = mcu_xy[1]
+            ux, uy = -1.0, 0.0
         place_one(
             xtal_d,
-            "Clock / Crystal",
+            "3. Clock & Boot Memory",
             tx,
             ty,
             0.0,
-            f"Snapped adjacent to {primary_mcu or 'MCU'} (<= 8 mm crystal loop)",
-            pad_mm=0.8,
+            f"Snapped directly facing {primary_mcu or 'MCU'} OSC pins (<= 8 mm crystal loop)",
+            pad_mm=1.2,
+        )
+        # Immediately snap Crystal Load Capacitors directly beside Y1's matching OSC pads
+        x_pos = placed_pos[xtal_d]
+        load_caps = _crystal_load_caps(xtal_d, comp_map, pads_by_comp)
+        for idx_c, (cap_d, osc_net) in enumerate(load_caps):
+            if cap_d in placed_pos:
+                continue
+            cw, ch = sizes[cap_d]
+            xtal_net_pts = [
+                (px, py) for owner, px, py in placed_pads_by_net.get(osc_net, []) if owner == xtal_d
+            ]
+            px, py = xtal_net_pts[0] if xtal_net_pts else x_pos
+            # Place load cap on the outward side of Y1 (away from MCU) directly beside its OSC pad
+            side_sign = -1.0 if idx_c == 0 else 1.0
+            if uy != 0.0:
+                ctx = px + side_sign * 0.6
+                cty = x_pos[1] + uy * (xh / 2.0 + ch / 2.0 + 1.6)
+            else:
+                ctx = x_pos[0] + ux * (xw / 2.0 + cw / 2.0 + 1.6)
+                cty = py + side_sign * 0.6
+            place_one(
+                cap_d,
+                "3. Clock & Boot Memory",
+                ctx,
+                cty,
+                0.0,
+                f"Crystal load cap paired directly beside {xtal_d} ({osc_net} <= 4.5 mm)",
+                pad_mm=1.0,
+            )
+
+    # 4. Place Power Tree (CC pull-down resistors + LDO/Buck regulators directly below USB-C J1)
+    for d in sorted(comp_map):
+        if d in placed_pos:
+            continue
+        nets_u = {p.net.strip().upper() for p in pads_by_comp.get(d, []) if p.net}
+        if nets_u & {"CC1", "CC2"}:
+            bc = _signal_barycenter(d, include_power_weight=0.0)
+            tx, ty = (bc[0], bc[1] - 4.5) if bc else (ox + bw * 0.28, oy + bh - 14.0)
+            place_one(
+                d,
+                "1. Power & Regulation",
+                tx,
+                ty,
+                90.0,
+                "USB-C CC pull-down resistor directly beside J1 CC pin",
+                pad_mm=1.0,
+            )
+
+    power_ics = [
+        d for d, c in sorted(comp_map.items())
+        if d not in placed_pos
+        and any(k in f"{c.name} {c.footprint}".upper() for k in ("AMS1117", "ME6211", "LDO", "TP4056", "MP1584", "SOT-223", "BUCK"))
+    ]
+    for d in power_ics:
+        # Place LDO cleanly to the left/below USB-C VBUS pin
+        vbus_pts = placed_pads_by_net.get("VBUS_5V", [])
+        if vbus_pts:
+            vx = sum(p[1] for p in vbus_pts) / len(vbus_pts)
+            vy = min(p[2] for p in vbus_pts)
+            tx = max(ox + edge_margin_mm + 6.0, vx - 4.0)
+            ty = vy - 9.5
+        else:
+            tx, ty = ox + edge_margin_mm + 10.0, oy + bh - edge_margin_mm - 14.0
+        place_one(
+            d,
+            "1. Power & Regulation",
+            tx,
+            ty,
+            0.0,
+            "Power regulator directly downstream of USB-C VBUS input",
+            pad_mm=1.6,
         )
 
-    # 3. Place Power Tree ICs (LDO / USB-C) in Upper-Left zone so filter caps can snap beside them
-    pwr_x = ox + edge_margin_mm + 9.0
-    pwr_y = oy + bh - edge_margin_mm - 9.0
-    for r in clean_rooms:
-        rname = r["room"]
-        if any(k in rname.lower() for k in ("power", "usb", "ldo", "电源")):
-            # Put USB-C / power ICs first
-            members = sorted(
-                r["components"],
-                key=lambda d: (0 if "USB" in f"{comp_map[d].name} {comp_map[d].footprint}".upper() else (1 if _is_mcu_or_ic(comp_map[d]) else 2), d),
-            )
-            cur_x, cur_y = pwr_x, pwr_y
-            for d in members:
-                if d in placed_pos:
-                    continue
-                w, h = sizes[d]
-                place_one(d, rname, cur_x, cur_y, 0.0, "Power Tree zone (top-left input flow)", pad_mm=1.0)
-                cur_x += w + 2.5
-                if cur_x > ox + bw * 0.42:
-                    cur_x = pwr_x
-                    cur_y -= max(h, 6.0) + 2.5
-
-    # 4. Snap Decoupling Capacitors directly beside their parent IC's ACTUAL VDD pad (<= 4 mm loop!)
-    ic_targets: list[tuple[str, tuple[float, float], tuple[float, float], list[tuple[str, float, float]]]] = []
+    # 5. Snap Decoupling Capacitors across DISTINCT parent IC power pads (<= 5 mm DFM loop!)
+    ic_targets: list[tuple[str, tuple[float, float], list[tuple[str, str, float, float]]]] = []
     for d, (ix, iy) in placed_pos.items():
         if _is_mcu_or_ic(comp_map[d]):
             orig_c = comp_map[d]
-            dx_c = ix - orig_c.x_mm
-            dy_c = iy - orig_c.y_mm
-            pwr_pads = [
-                (p.net.upper(), p.x_mm + dx_c, p.y_mm + dy_c)
-                for p in pads_by_comp.get(d, [])
-                if p.net and _is_power_net(p.net)
-            ]
-            ic_targets.append((d, (ix, iy), sizes[d], pwr_pads))
+            rot_d = placed_rot.get(d, orig_c.rotation)
+            pwr_pads = []
+            for p in pads_by_comp.get(d, []):
+                if p.net and _is_power_net(p.net):
+                    px, py = _rotated_pad_xy(orig_c, p, ix, iy, rot_d)
+                    pwr_pads.append((p.net.strip().upper(), p.number, px, py))
+            ic_targets.append((d, (ix, iy), pwr_pads))
 
     decoupling_caps = [
-        d for d, c in comp_map.items()
+        d for d, c in sorted(comp_map.items())
         if d not in placed_pos and _is_decoupling_cap(c, pads_by_comp.get(d, []))[0]
     ]
-    cap_slot_idx: dict[str, int] = {}
-    for cap_d in sorted(decoupling_caps):
-        cap_pwr_nets = {p.net.upper() for p in pads_by_comp.get(cap_d, []) if p.net and _is_power_net(p.net)}
-        matched_ic = None
-        matched_pad_xy: tuple[float, float] | None = None
-        for ic_d, pos, wh, pwr_pads in ic_targets:
-            for pnet, px, py in pwr_pads:
+    claimed_pwr_pads: set[tuple[str, str]] = set()
+    for cap_d in decoupling_caps:
+        cap_pwr_nets = {p.net.strip().upper() for p in pads_by_comp.get(cap_d, []) if p.net and _is_power_net(p.net)}
+        # Prefer power IC for VBUS_5V and spread across unclaimed MCU 3V3 pads for 3V3
+        candidates_ic: list[tuple[int, str, tuple[float, float], str, float, float]] = []
+        for ic_d, pos, pwr_pads in ic_targets:
+            for pnet, pnum, px, py in pwr_pads:
                 if pnet in cap_pwr_nets:
-                    matched_ic = (ic_d, pos, wh)
-                    matched_pad_xy = (px, py)
-                    break
-            if matched_ic is not None:
-                break
-        if matched_ic is None and ic_targets:
-            matched_ic = (ic_targets[0][0], ic_targets[0][1], ic_targets[0][2])
-            if ic_targets[0][3]:
-                matched_pad_xy = (ic_targets[0][3][0][1], ic_targets[0][3][0][2])
-        if matched_ic is not None:
-            ic_d, (ix, iy), (iw, ih) = matched_ic
-            k = cap_slot_idx.get(ic_d, 0)
-            cap_slot_idx[ic_d] = k + 1
+                    already_used = 1 if (ic_d, pnum) in claimed_pwr_pads else 0
+                    ic_prio = 0 if (pnet == "VBUS_5V" and ic_d != primary_mcu) else (0 if ic_d == primary_mcu else 1)
+                    candidates_ic.append((already_used * 10 + ic_prio, ic_d, pos, pnum, px, py))
+        candidates_ic.sort(key=lambda item: (item[0], item[1], item[3]))
+        if candidates_ic:
+            _, ic_d, (ix, iy), pnum, px, py = candidates_ic[0]
+            claimed_pwr_pads.add((ic_d, pnum))
             cw, ch = sizes[cap_d]
-            if matched_pad_xy is not None:
-                px, py = matched_pad_xy
-                # Place right outside the actual VDD pad along its outward quadrant from IC center
-                sx = -1.0 if px <= ix else 1.0
-                sy = -1.0 if py <= iy else 1.0
-                pad_offsets = [
-                    (px + sx * (cw / 2.0 + 1.4), py),
-                    (px, py + sy * (ch / 2.0 + 1.4)),
-                    (px + sx * (cw / 2.0 + 1.4), py + sy * (ch / 2.0 + 1.2)),
-                    (px - sx * (cw / 2.0 + 1.2), py + sy * (ch / 2.0 + 1.4)),
-                ]
-                tx, ty = pad_offsets[k % len(pad_offsets)]
+            dx, dy = px - ix, py - iy
+            if abs(dx) >= abs(dy):
+                sx = 1.0 if dx >= 0 else -1.0
+                tx = px + sx * (cw / 2.0 + 2.0)
+                ty = py
             else:
-                tx, ty = ix, iy + ih / 2.0 + ch / 2.0 + 1.2
+                sy = 1.0 if dy >= 0 else -1.0
+                tx = px
+                ty = py + sy * (ch / 2.0 + 2.0)
             place_one(
                 cap_d,
-                "MCU Core" if ic_d == primary_mcu else "Power Decoupling",
+                "2. MCU Core & Decoupling" if ic_d == primary_mcu else "1. Power & Regulation",
                 tx,
                 ty,
                 0.0,
-                f"Decoupling cap snapped beside {ic_d} VDD pad (< 5 mm DFM target)",
-                pad_mm=0.6,
+                f"Decoupling cap snapped beside {ic_d}.{pnum} power pad (< 5 mm DFM target)",
+                pad_mm=1.0,
             )
 
-    # 5. Place External Connectors/Headers cleanly along Bottom Perimeter
-    conn_x = ox + edge_margin_mm + 8.0
-    conn_y = oy + edge_margin_mm + 6.0
-    connectors = [
+    # 6. Place Remaining External Headers/Connectors along their NEAREST perimeter board edge (never buried in center!)
+    # Pre-compute 2-hop attraction for connectors (e.g. H1 -> D1/Q1 -> R7 -> RELAY_CTRL on U1)
+    net_to_comps: dict[str, set[str]] = {}
+    for des, plist in pads_by_comp.items():
+        for p in plist:
+            nu = p.net.strip().upper()
+            if nu and not _is_ground_net(nu) and not _is_power_net(nu):
+                net_to_comps.setdefault(nu, set()).add(des)
+
+    def _two_hop_anchor(start_des: str) -> tuple[float, float] | None:
+        direct = _signal_barycenter(start_des, include_power_weight=0.0)
+        if direct is not None:
+            return direct
+        visited = {start_des}
+        frontier = {start_des}
+        for _ in range(3):
+            next_f: set[str] = set()
+            pts: list[tuple[float, float]] = []
+            for cur in frontier:
+                for p in pads_by_comp.get(cur, []):
+                    nu = p.net.strip().upper()
+                    if not nu or _is_ground_net(nu) or _is_power_net(nu):
+                        continue
+                    if nu in placed_pads_by_net:
+                        for _, px, py in placed_pads_by_net[nu]:
+                            pts.append((px, py))
+                    for nb in net_to_comps.get(nu, set()):
+                        if nb not in visited:
+                            visited.add(nb)
+                            next_f.add(nb)
+            if pts:
+                return (sum(p[0] for p in pts) / len(pts), sum(p[1] for p in pts) / len(pts))
+            frontier = next_f
+            if not frontier:
+                break
+        return None
+
+    perimeter_conns = [
         d for d in sorted(comp_map)
         if d not in placed_pos and d.upper().startswith(("J", "H", "P", "CN", "SW"))
     ]
-    for d in connectors:
+    for idx_conn, d in enumerate(perimeter_conns):
         w, h = sizes[d]
-        place_one(d, "Connectors & Headers", conn_x, conn_y, 0.0, "Board perimeter connector access", pad_mm=1.2)
-        conn_x += w + 4.0
+        anchor = _two_hop_anchor(d) or (ox + bw * (0.3 + 0.4 * (idx_conn % 2)), oy + edge_margin_mm + 5.0)
+        ax, ay = anchor
+        # Candidate perimeter slots on Bottom, Right, Top-Right, Left edges (clear of corner mounting holes!)
+        clear_x0 = ox + hole_inset + 4.8 + w / 2.0
+        clear_x1 = ox + bw - hole_inset - 4.8 - w / 2.0
+        clear_y0 = oy + hole_inset + 4.8 + h / 2.0
+        clear_y1 = oy + bh - hole_inset - 4.8 - h / 2.0
+        edge_candidates = [
+            ("TOP", max(ox + bw * 0.52, min(clear_x1, ax)), oy + bh - edge_margin_mm - h / 2.0 - 0.5),
+            ("RIGHT", ox + bw - edge_margin_mm - w / 2.0 - 0.5, max(clear_y0, min(clear_y1, ay))),
+            ("BOTTOM", max(clear_x0, min(clear_x1, ax)), oy + edge_margin_mm + h / 2.0 + 0.5),
+            ("LEFT", ox + edge_margin_mm + w / 2.0 + 0.5, max(clear_y0, min(clear_y1, ay))),
+        ]
+        # Pick the edge closest to the connector's 1-hop/2-hop signal anchor
+        edge_name, tx, ty = min(edge_candidates, key=lambda ec: math.hypot(ec[1] - ax, ec[2] - ay))
+        place_one(
+            d,
+            "4. Connectors & Debug",
+            tx,
+            ty,
+            0.0,
+            f"Perimeter connector snapped to {edge_name} board edge nearest its signal pins",
+            pad_mm=1.6,
+        )
 
-    # 6. Place Remaining Room Members in Dedicated Right / Bottom-Right / Mid-Left Quadrants
-    zone_anchors = [
-        (ox + bw * 0.80, oy + bh * 0.78),  # Top-right (sensors / QSPI Flash)
-        (ox + bw * 0.80, oy + bh * 0.42),  # Mid-right (actuators / drivers)
-        (ox + bw * 0.22, oy + bh * 0.42),  # Mid-left (support passives)
-        (ox + bw * 0.50, oy + bh * 0.26),  # Lower-center
-    ]
-    z_idx = 0
-    for r in clean_rooms:
-        remaining = [d for d in r["components"] if d not in placed_pos]
-        if not remaining:
-            continue
-        ax, ay = zone_anchors[z_idx % len(zone_anchors)]
-        z_idx += 1
-        rname = r["room"]
-        cur_x, cur_y = ax, ay
-        for idx, d in enumerate(remaining):
-            w, h = sizes[d]
-            col = idx % 3
-            row = idx // 3
-            tx = cur_x + (col - 1) * (max(w, 4.5) + 2.0)
-            ty = cur_y - row * (max(h, 4.0) + 2.0)
-            place_one(d, rname, tx, ty, 0.0, f"Grouped in room '{rname}'", pad_mm=1.0)
+    # 7. Iterative Pin-Barycenter Placement for ALL Remaining Peripherals, Sensors, Drivers & Passives
+    # Components with the most anchored signal connections place first so chains (MCU -> R7 -> Q1 -> D1 -> H1) stay tight!
+    remaining = [d for d in sorted(comp_map) if d not in placed_pos]
+    while remaining:
+        def _connectivity_score(des: str) -> tuple[int, int, str]:
+            sig_hits = 0
+            for p in pads_by_comp.get(des, []):
+                nu = p.net.strip().upper()
+                if nu and not _is_ground_net(nu) and not _is_power_net(nu) and nu in placed_pads_by_net:
+                    sig_hits += 1
+            ic_bonus = 1 if (des.upper().startswith(("U", "Q", "D", "LED"))) else 0
+            return (-sig_hits, -ic_bonus, des)
+
+        remaining.sort(key=_connectivity_score)
+        d = remaining.pop(0)
+        bc = _signal_barycenter(d, include_power_weight=0.05)
+        if bc is None:
+            bc = _two_hop_anchor(d)
+        if bc is not None:
+            tx, ty = bc
+            # Gently nudge outward if target sits right on top of MCU center
+            if math.hypot(tx - mcu_xy[0], ty - mcu_xy[1]) < max(mcu_wh) * 0.55:
+                dx = tx - mcu_xy[0]
+                dy = ty - mcu_xy[1]
+                norm = math.hypot(dx, dy) or 1.0
+                tx = mcu_xy[0] + (dx / norm) * (max(mcu_wh) * 0.7 + 3.0)
+                ty = mcu_xy[1] + (dy / norm) * (max(mcu_wh) * 0.7 + 3.0)
+            note = f"Pin-barycenter cluster in '{room_of_des.get(d, 'Peripherals')}'"
+        else:
+            tx, ty = ox + bw * 0.75, oy + bh * 0.50
+            note = f"Grouped in room '{room_of_des.get(d, 'Peripherals')}'"
+        place_one(
+            d,
+            room_of_des.get(d, "5. Peripherals & Drivers"),
+            tx,
+            ty,
+            0.0,
+            note,
+            pad_mm=1.4,
+        )
 
     before_hpwl = _compute_signal_hpwl_mm(placements, comp_map, pads_by_comp)
     after_hpwl = before_hpwl
@@ -743,6 +1045,7 @@ def plan_pcb_room_placement(
             pads_by_comp,
             reserved_boxes,
             safe_bounds,
+            locked_des=locked_rotation_des,
         )
     hpwl_pct = ((before_hpwl - after_hpwl) / before_hpwl * 100.0) if before_hpwl > 0.0 else 0.0
 

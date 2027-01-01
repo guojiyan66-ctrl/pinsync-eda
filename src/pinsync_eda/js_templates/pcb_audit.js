@@ -77,6 +77,24 @@ function extractPolyPoints(poly) {
   const pts = [];
   if (!poly) return pts;
   const src = typeof poly.getSource === 'function' ? poly.getSource() : poly;
+  if (Array.isArray(src) && src[0] === 'R' && src.length >= 5) {
+    const rx = Number(src[1]), ry = Number(src[2]), rw = Number(src[3]), rh = Number(src[4]);
+    if (Number.isFinite(rx) && Number.isFinite(ry) && Number.isFinite(rw) && Number.isFinite(rh)) {
+      pts.push([rx, ry], [rx + rw, ry], [rx + rw, ry - rh], [rx, ry - rh]);
+      return pts;
+    }
+  }
+  if (poly && typeof poly.discretize === 'function') {
+    try {
+      const dpts = poly.discretize() || [];
+      for (const pt of dpts) {
+        if (Array.isArray(pt) && pt.length >= 2 && typeof pt[0] === 'number' && typeof pt[1] === 'number') {
+          pts.push([Number(pt[0]), Number(pt[1])]);
+        }
+      }
+      if (pts.length >= 2) return pts;
+    } catch (e) {}
+  }
   const stack = [src];
   while (stack.length > 0) {
     const cur = stack.pop();
@@ -250,8 +268,9 @@ try {
   }
 } catch (e) {}
 
-// 6. Silkscreen strings (Top=3, Bottom=4)
+// 6. Silkscreen strings & visible component Designator attributes (Top=3, Bottom=4)
 const silkTexts = [];
+const seenSilkIds = new Set();
 try {
   const allStrings = (await eda.pcb_PrimitiveString.getAll()) || [];
   for (const s of allStrings) {
@@ -259,8 +278,10 @@ try {
     if (layer !== 3 && layer !== 4) continue;
     const text = String(safeCall(s, 'getState_Text', '') || '').trim();
     if (!text) continue;
+    const sid = String(safeCall(s, 'getState_PrimitiveId', ''));
+    if (sid) seenSilkIds.add(sid);
     silkTexts.push({
-      id: String(safeCall(s, 'getState_PrimitiveId', '')),
+      id: sid,
       layer,
       text,
       xMil: Number(safeCall(s, 'getState_X', 0)),
@@ -268,6 +289,29 @@ try {
       fontSizeMil: Number(safeCall(s, 'getState_FontSize', 40)),
       lineWidthMil: Number(safeCall(s, 'getState_LineWidth', 6)),
       rotation: Number(safeCall(s, 'getState_Rotation', 0)),
+    });
+  }
+} catch (e) {}
+try {
+  const allAttrs = (await eda.pcb_PrimitiveAttribute.getAll()) || [];
+  for (const a of allAttrs) {
+    const layer = Number(safeCall(a, 'getState_Layer', 0));
+    if (layer !== 3 && layer !== 4) continue;
+    if (!Boolean(safeCall(a, 'getState_ValueVisible', true))) continue;
+    const text = String(safeCall(a, 'getState_Value', '') || '').trim();
+    if (!text) continue;
+    const aid = String(safeCall(a, 'getState_PrimitiveId', ''));
+    if (aid && seenSilkIds.has(aid)) continue;
+    if (aid) seenSilkIds.add(aid);
+    silkTexts.push({
+      id: aid,
+      layer,
+      text,
+      xMil: Number(safeCall(a, 'getState_X', 0)),
+      yMil: Number(safeCall(a, 'getState_Y', 0)),
+      fontSizeMil: Number(safeCall(a, 'getState_FontSize', 40)),
+      lineWidthMil: Number(safeCall(a, 'getState_LineWidth', 6)),
+      rotation: Number(safeCall(a, 'getState_Rotation', 0)),
     });
   }
 } catch (e) {}

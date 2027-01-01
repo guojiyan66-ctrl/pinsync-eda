@@ -100,7 +100,9 @@ pinsync pcb-audit --live --schematic tmp/stm32_br/synth_ir.json --format markdow
 |---|---|
 | ![STM32可打板级码生图真机实测](./docs/images/live_synth_stm32_boardready.png) | ![RP2040可打板级码生图真机实测](./docs/images/live_synth_rp2040_boardready.png) |
 
-> 同步真机实测 `PCB_Document.importChanges()` 导入 `PCB1`（26 封装 / 125 焊盘）后直接执行 `pinsync pcb-audit --live --schematic`：实测精准展平 JLCEDA 原生 3 级 DRC 树（提取 `SMD Pad (3V3): U3_8` 等逐焊盘详情并按类聚拢）、统计 `72` 条未布飞线、实测去耦电容到 `U2` 电源焊盘与 `Y1` 晶振到 `U1` 主控的毫米级距离、校验原理图 ↔ PCB `26/26` 器件 0 缺漏，并自动按网络连接输出 5 组 PCB 分房建议。
+> 同步真机实测 **完整 PCB 闭环**（`STM32可打板智能控制板_PinSync` · `PCB1`）：`pinsync pcb-place --live --apply-live --board-outline --mounting-holes --tidy-silkscreen`（USB-C 自动 `180°` 贴顶边朝外开口 + 晶振与双 22pF 负载电容紧贴 MCU OSC 引脚 + 引脚重心均衡聚类 + HPWL 旋转将信号飞线压降 60% 至 `162.1 mm` + 幂等清理旧安装孔/旧铺铜）→ `pinsync pcb-finish --autoroute --pour-gnd --tidy-silkscreen --export-preview --export-fab`（嘉立创 `ULTRA_FAST` 引擎 12.7s 100% 布通 **277 条走线 + 32 个过孔** + 双层实心 GND 铺铜 + 自动自愈槽孔冲突冗余 GND 线段 → **14 项 PCB DFM 审计 `PASS`：`0 Errors · 0 原生 DRC · 0 未布飞线`**，自动放行并导出真实 JLCPCB `Gerber.zip` / `PickAndPlace.csv` / `BOM.csv`）。
+>
+> ![STM32全流程自动布局布线PCB真机实测](./docs/images/live_pcb_stm32_routed.png)
 
 ---
 
@@ -155,7 +157,7 @@ PinSync-EDA 内置零第三方依赖的 stdio JSON-RPC 2.0 MCP Server（同时�
 }
 ```
 
-暴露的 **13 个标准 MCP 工具**：
+暴露的 **14 个标准 MCP 工具**：
 
 | MCP 工具名 | 核心能力 |
 |---|---|
@@ -170,9 +172,9 @@ PinSync-EDA 内置零第三方依赖的 stdio JSON-RPC 2.0 MCP Server（同时�
 | `pinsync_search_part` | 检索声明式立创/JLCPCB 器件库（`rules/lcsc_parts.yaml`，支持按基础库/分类过滤） |
 | `pinsync_tidy` | 存量原理图原地美化或 `--relayout` 全画布重排（含电气等价证明 + PMARS Refine 自愈） |
 | `pinsync_audit_layout` | 只读 13 项几何与视觉质检门禁（框间距、标题实高、A4 边界、标题栏、标签/属性/电源符号碰撞、器件与文字出框、导线覆盖引脚杆身 `WIRE_PIN_OVERLAP`、电气 DRC 分级校验） |
-| `pinsync_pcb_audit` | 只读 10 项 PCB DFM、布局与 DRC 审计（原生 DRC 树、飞线、去耦电容/晶振距离、丝印压焊盘、JLCPCB 线宽/过孔/板边安全距、封装重叠及原理图 BOM 核对与分房建议） |
-| `pinsync_pcb_place` | PCB 侧一键网络感知模块化预布局（HPWL `0°/90°/180°/270°` 飞线最短朝向优化、0 封装重叠、去耦电容吸附至 IC 真实 VDD 焊盘 `<5mm`、晶振贴近 MCU `<12mm`，支持 `--board-outline` 圆角板框、`--mounting-holes` 4× M3 定位孔与 `--tidy-silkscreen` 丝印避焊盘） |
-| `pinsync_pcb_finish` | PCB 侧一键收尾管线：非阻塞异步自动布线（`startAutoRouting` + `getAutoJobStatus`）、双层实心 GND 覆铜（板边内缩 `>=0.4mm` 自动重建）、丝印避碰、以及 JLCPCB 打板三件套（`Gerber.zip` + `PickAndPlace.csv` + `BOM.csv`）一键导出与终审 |
+| `pinsync_pcb_audit` | 只读 14 项 PCB DFM、布局与 DRC 审计（原生 DRC 树、未布飞线、去耦电容/晶振/晶振负载电容距离、安装孔碰撞、USB-C 接口贴边、丝印压焊盘/出板边、JLCPCB 线宽/过孔/板边安全距、封装重叠及原理图 BOM 核对与分房建议） |
+| `pinsync_pcb_place` | PCB 侧一键引脚重心模块化布局（USB-C 自动贴顶边朝外开口、晶振与负载电容配对紧贴 MCU OSC 脚、HPWL `0°/90°/180°/270°` 最短飞线朝向优化、0 封装重叠、去耦电容分散吸附至 IC 真实 VDD 焊盘、幂等重绘圆角板框与 4× M3 安装孔及丝印避焊盘） |
+| `pinsync_pcb_finish` | PCB 侧一键收尾管线：默认 `ULTRA_FAST` 极速自动布线（宽电源线类 + `ignoreNets`）、双层实心 GND 铺铜（大小写无关幂等清理 + 槽孔冲突冗余 GND 线段自愈）、丝印整理、矢量 SVG 视觉预览、以及带**未布飞线/碰撞安全门禁**的 JLCPCB 打板三件套（`Gerber.zip` + `PickAndPlace.csv` + `BOM.csv`）导出 |
 
 ---
 

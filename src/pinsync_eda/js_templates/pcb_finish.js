@@ -79,32 +79,79 @@ function parseBoardBoundsFromOutline(polys, lines) {
 
 const action = String(OPTS.action || 'pour_gnd');
 
+if (action === 'clear_pours') {
+  let deletedCount = 0;
+  try {
+    const oldPours = (await eda.pcb_PrimitivePour.getAll()) || [];
+    const toDelete = oldPours
+      .filter(p => p && typeof p.getState_PourName === 'function' && String(p.getState_PourName() || '').toUpperCase().startsWith('PINSYNC_'))
+      .map(p => p.getState_PrimitiveId());
+    if (toDelete.length) {
+      await eda.pcb_PrimitivePour.delete(toDelete);
+      deletedCount = toDelete.length;
+    }
+  } catch (e) {}
+  await eda.pcb_Document.save();
+  return {
+    ok: true,
+    action,
+    projectName: projInfo.friendlyName || projInfo.name || '',
+    pcbName: chosenPcb.name || '',
+    deletedCount,
+  };
+}
+
 if (action === 'autoroute_start') {
-  const mode = String(OPTS.mode || 'completion').toLowerCase();
+  const mode = String(OPTS.mode || 'ultra_fast').toLowerCase();
   const clearFirst = Boolean(OPTS.clearExisting);
+  const ignoreNets = Array.isArray(OPTS.ignoreNets) && OPTS.ignoreNets.length ? OPTS.ignoreNets.map(String) : undefined;
   if (clearFirst) {
-    try { await eda.pcb_Document.clearRouting(); } catch (e) {}
+    try { await eda.pcb_Document.clearRouting('all'); } catch (e) {
+      try { await eda.pcb_Document.clearRouting(); } catch (e2) {}
+    }
   }
   let job = null;
   let usedMode = mode;
+  const baseProps = {
+    existingPrimitiveMode: clearFirst ? 'remove' : 'keep',
+  };
+  if (ignoreNets) baseProps.ignoreNets = ignoreNets;
+
   if (mode === 'ultra_fast') {
     try {
       const layers = (await eda.pcb_Layer.getAllLayers()) || [];
       const sigLayers = layers.filter(l => l && l.type === 'SIGNAL' && l.layerStatus === 1);
       const layerIds = sigLayers.length ? sigLayers.map((l, i) => ({ id: l.id, dir: i % 2 === 0 ? 'V' : 'H' })) : [{ id: 1, dir: 'V' }, { id: 2, dir: 'H' }];
+      // Auto-discover power nets on board so ULTRA_FAST routes them at >= 16 mil (0.40 mm > JLCPCB 0.30 mm power rail floor)
+      const pwrNetSet = new Set();
+      try {
+        const allPads = (await eda.pcb_PrimitivePad.getAll()) || [];
+        for (const p of allPads) {
+          const n = String(p && p.getState_Net ? p.getState_Net() || '' : '').trim();
+          if (n && /^(VBUS|VBAT|VCC|VDD|VDDA|VDDD|VIN|VOUT|VSYS|3V3|3\.3V|5V|12V|1V8|2V5)(?:[_0-9A-Z]*)$/i.test(n)) {
+            pwrNetSet.add(n);
+          }
+        }
+      } catch (e) {}
+      const engineConfig = { layers: layerIds };
+      if (pwrNetSet.size > 0) {
+        engineConfig.classes = [{ name: 'PWR', nets: Array.from(pwrNetSet), width: 16, priority: 20 }];
+      }
       job = await eda.pcb_Document.startAutoRouting({
+        ...baseProps,
         optimization: 2, // EPCB_AutoRoutingOptimization.ULTRA_FAST
-        existingPrimitiveMode: clearFirst ? 1 : 0,
-        engineConfig: { layers: layerIds },
+        engineConfig,
       });
     } catch (e) {
-      usedMode = 'completion_fallback';
+      usedMode = 'faster_fallback';
       job = await eda.pcb_Document.startAutoRouting({
-        optimization: 1, // EPCB_AutoRoutingOptimization.COMPLETION
+        ...baseProps,
+        optimization: 0, // EPCB_AutoRoutingOptimization.FASTER
       });
     }
   } else {
     job = await eda.pcb_Document.startAutoRouting({
+      ...baseProps,
       optimization: mode === 'faster' ? 0 : 1,
     });
   }
@@ -115,6 +162,7 @@ if (action === 'autoroute_start') {
     pcbName: chosenPcb.name || '',
     jobId: job ? job.jobId : '',
     usedMode,
+    ignoreNets: ignoreNets || [],
   };
 }
 
@@ -165,11 +213,11 @@ if (action === 'pour_gnd') {
   const netName = String(OPTS.pourNet || 'GND');
   const targetLayers = Array.isArray(OPTS.layers) && OPTS.layers.length ? OPTS.layers.map(Number) : [1, 2];
 
-  // Idempotency: delete previously created PinSync pours on target layers
+  // Strictly idempotent (case-insensitive): JLCEDA uppercases pour names to PINSYNC_GND_L1
   try {
     const oldPours = (await eda.pcb_PrimitivePour.getAll()) || [];
     const toDelete = oldPours
-      .filter(p => p && typeof p.getState_PourName === 'function' && String(p.getState_PourName() || '').startsWith('PinSync_'))
+      .filter(p => p && typeof p.getState_PourName === 'function' && String(p.getState_PourName() || '').toUpperCase().startsWith('PINSYNC_'))
       .map(p => p.getState_PrimitiveId());
     if (toDelete.length) {
       await eda.pcb_PrimitivePour.delete(toDelete);
@@ -180,7 +228,7 @@ if (action === 'pour_gnd') {
   for (const layerId of targetLayers) {
     const poly = eda.pcb_MathPolygon.createPolygon(['R', pourX, pourTopY, pourW, pourH, 0, 0]);
     if (!poly) continue;
-    const pourName = `PinSync_${netName}_L${layerId}`;
+    const pourName = `PINSYNC_${netName}_L${layerId}`;
     const pour = await eda.pcb_PrimitivePour.create(
       netName,
       layerId,
@@ -198,9 +246,47 @@ if (action === 'pour_gnd') {
   }
 
   let rebuilt = false;
+  let healedSlotTracks = 0;
   try {
     await eda.pcb_PrimitivePour.rebuildAllCopperRegions();
     rebuilt = true;
+  } catch (e) {}
+
+  // Auto-heal redundant autorouted pour-net (GND) track stubs colliding with connector NPTH Slot Regions
+  // (solid GND copper pour already connects those pads with full DRC clearance around slots)
+  try {
+    const drcTree = await eda.pcb_Drc.check(true, false, true);
+    const badTrackIds = new Set();
+    const walkDrc = (node) => {
+      if (!node) return;
+      if (Array.isArray(node)) { node.forEach(walkDrc); return; }
+      if (typeof node === 'object') {
+        if (node.errorObjType === 'Slot Region to Track' && node.errData && node.errData.obj1Type === 'Track') {
+          const suffix = String(node.errData.obj1Suffix || '');
+          if (suffix.toUpperCase().includes(`(${netName.toUpperCase()})`)) {
+            badTrackIds.add(String(node.errData.obj1));
+          }
+        }
+        for (const k of ['list', 'children', 'errors', 'items']) {
+          if (Array.isArray(node[k])) walkDrc(node[k]);
+        }
+      }
+    };
+    walkDrc(drcTree);
+    if (badTrackIds.size > 0) {
+      const badObjs = [];
+      for (const tid of badTrackIds) {
+        try {
+          const obj = await eda.pcb_PrimitiveLine.get(tid);
+          if (obj) badObjs.push(obj);
+        } catch (e) {}
+      }
+      if (badObjs.length > 0) {
+        await eda.pcb_PrimitiveLine.delete(badObjs);
+        healedSlotTracks = badObjs.length;
+        await eda.pcb_PrimitivePour.rebuildAllCopperRegions();
+      }
+    }
   } catch (e) {}
 
   await eda.pcb_Document.save();
@@ -213,7 +299,35 @@ if (action === 'pour_gnd') {
     pourRectMil: { minX: pourX, maxY: pourTopY, width: pourW, height: pourH },
     createdPours,
     rebuilt,
+    healedSlotTracks,
   };
+}
+
+if (action === 'export_preview_pdf') {
+  const prefix = String(OPTS.filePrefix || (projInfo.friendlyName || 'PinSync_PCB')).replace(/[^a-zA-Z0-9_\-\u4e00-\u9fa5]/g, '_');
+  const out = {
+    ok: true,
+    action,
+    projectName: projInfo.friendlyName || projInfo.name || '',
+    pcbName: chosenPcb.name || '',
+    pdfName: '',
+    pdfB64: '',
+    errors: [],
+  };
+  try {
+    const pdf = await eda.pcb_ManufactureData.getPdfFile(
+      `${prefix}_Preview`,
+      'merged',
+      { displayAttributesAsMenu: false, showOutlineOnly: false },
+    );
+    if (pdf) {
+      out.pdfName = pdf.name || `${prefix}_Preview.pdf`;
+      out.pdfB64 = await blobToB64(pdf);
+    }
+  } catch (e) {
+    out.errors.push(`pdf: ${String(e && e.message || e)}`);
+  }
+  return out;
 }
 
 if (action === 'export_fab') {

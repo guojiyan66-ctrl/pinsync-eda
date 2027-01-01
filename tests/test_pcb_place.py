@@ -22,6 +22,7 @@ from pinsync_eda.pcb_audit import (
 from pinsync_eda.pcb_finish import (
     PcbFinishReport,
     build_gnd_pour_rect_mil,
+    evaluate_fab_export_gate,
     generate_pcb_finish_script,
 )
 from pinsync_eda.pcb_place import (
@@ -321,6 +322,78 @@ class TestPcbRoomPrePlacer(unittest.TestCase):
         md = rep.to_markdown()
         self.assertIn("GND Copper Pour", md)
         self.assertIn("Demo_Gerber.zip", md)
+
+    def test_usb_edge_flush_crystal_load_caps_and_new_audit_gates(self) -> None:
+        # Build a realistic board with USB-C (signal pads on +Y -> opening on -Y -> must rotate 180 on TOP edge),
+        # STM32 with OSC pins on bottom, crystal Y1, and crystal load caps C6/C7 initially stranded far away.
+        comps = [
+            PcbComponent(id="u1", designator="U1", name="STM32F103C8T6", footprint="LQFP-48", x_mm=30.0, y_mm=25.0),
+            PcbComponent(id="j1", designator="J1", name="TYPE-C-16P", footprint="USB-C", x_mm=20.0, y_mm=20.0),
+            PcbComponent(id="y1", designator="Y1", name="8MHz", footprint="SMD-3225", x_mm=10.0, y_mm=10.0),
+            PcbComponent(id="c6", designator="C6", name="22pF", footprint="C0805", x_mm=55.0, y_mm=45.0),
+            PcbComponent(id="c7", designator="C7", name="22pF", footprint="C0805", x_mm=58.0, y_mm=45.0),
+        ]
+        pads = [
+            PcbPad(component="U1", number="5", net="OSC_IN", x_mm=29.0, y_mm=21.0, width_mm=0.6, height_mm=0.6),
+            PcbPad(component="U1", number="6", net="OSC_OUT", x_mm=31.0, y_mm=21.0, width_mm=0.6, height_mm=0.6),
+            PcbPad(component="U1", number="1", net="3V3", x_mm=26.0, y_mm=21.0, width_mm=0.6, height_mm=0.6),
+            PcbPad(component="U1", number="8", net="GND", x_mm=34.0, y_mm=21.0, width_mm=0.6, height_mm=0.6),
+            # USB-C signal pads at y=22.4 (above origin y=20.0), shield tabs at y=17.6..22.0
+            PcbPad(component="J1", number="A4", net="VBUS_5V", layer=1, x_mm=18.0, y_mm=22.4, width_mm=0.6, height_mm=1.0),
+            PcbPad(component="J1", number="A5", net="CC1", layer=1, x_mm=19.5, y_mm=22.4, width_mm=0.6, height_mm=1.0),
+            PcbPad(component="J1", number="B5", net="CC2", layer=1, x_mm=20.5, y_mm=22.4, width_mm=0.6, height_mm=1.0),
+            PcbPad(component="J1", number="B4", net="VBUS_5V", layer=1, x_mm=22.0, y_mm=22.4, width_mm=0.6, height_mm=1.0),
+            PcbPad(component="J1", number="13", net="GND", layer=12, x_mm=15.7, y_mm=17.6, width_mm=1.4, height_mm=2.0),
+            PcbPad(component="J1", number="14", net="GND", layer=12, x_mm=24.3, y_mm=17.6, width_mm=1.4, height_mm=2.0),
+            PcbPad(component="Y1", number="1", net="OSC_IN", x_mm=8.5, y_mm=10.0, width_mm=1.0, height_mm=1.2),
+            PcbPad(component="Y1", number="2", net="OSC_OUT", x_mm=11.5, y_mm=10.0, width_mm=1.0, height_mm=1.2),
+            PcbPad(component="C6", number="1", net="OSC_IN", x_mm=54.0, y_mm=45.0, width_mm=1.0, height_mm=1.2),
+            PcbPad(component="C6", number="2", net="GND", x_mm=56.0, y_mm=45.0, width_mm=1.0, height_mm=1.2),
+            PcbPad(component="C7", number="1", net="OSC_OUT", x_mm=57.0, y_mm=45.0, width_mm=1.0, height_mm=1.2),
+            PcbPad(component="C7", number="2", net="GND", x_mm=59.0, y_mm=45.0, width_mm=1.0, height_mm=1.2),
+            # Duplicate colliding mounting holes MH3 + MH3_dup (Rule 11 test)
+            PcbPad(component="", number="MH3", net="", layer=12, x_mm=4.5, y_mm=45.5, width_mm=5.8, height_mm=5.8),
+            PcbPad(component="", number="MH3", net="", layer=12, x_mm=6.0, y_mm=45.5, width_mm=5.8, height_mm=5.8),
+        ]
+        bad_snap = PcbSnapshot(
+            project_name="GateTest",
+            pcb_name="PCB1",
+            components=comps,
+            pads=pads,
+            ratline_count=12,
+            board_outline=PcbBoardOutline(min_x_mm=0.0, min_y_mm=0.0, max_x_mm=65.0, max_y_mm=55.0),
+        )
+        bad_audit = audit_pcb_snapshot(bad_snap)
+        bad_codes = {f.code for f in bad_audit.findings}
+        self.assertIn("PCB_MOUNTING_HOLE_COLLISION", bad_codes)
+        self.assertIn("PCB_CRYSTAL_LOAD_CAP_TOO_FAR", bad_codes)
+        self.assertIn("PCB_EDGE_CONNECTOR_NOT_AT_EDGE", bad_codes)
+
+        # Fab export safety gate MUST block when unrouted ratlines or hole collisions exist
+        blocked = evaluate_fab_export_gate(bad_audit.to_dict())
+        self.assertIn("unrouted ratline", blocked)
+        self.assertIn("PCB_MOUNTING_HOLE_COLLISION", blocked)
+
+        # Now plan placement and verify J1 rotates 180 deg flush at TOP edge and C6/C7 pair right next to Y1
+        plan = plan_pcb_room_placement(
+            bad_snap,
+            draw_board_outline=True,
+            mounting_holes=True,
+            tidy_silkscreen=True,
+        )
+        by_des = {p.designator: p for p in plan.placements}
+        self.assertEqual(by_des["J1"].rotation, 180.0)
+        # J1 must sit flush near top edge (within 6 mm of board height)
+        self.assertGreater(by_des["J1"].y_mm, plan.board_size_mm[1] - 6.0)
+        # C6 and C7 must sit tightly beside Y1 (<= 7 mm)
+        dist_c6_y1 = ((by_des["C6"].x_mm - by_des["Y1"].x_mm) ** 2 + (by_des["C6"].y_mm - by_des["Y1"].y_mm) ** 2) ** 0.5
+        dist_c7_y1 = ((by_des["C7"].x_mm - by_des["Y1"].x_mm) ** 2 + (by_des["C7"].y_mm - by_des["Y1"].y_mm) ** 2) ** 0.5
+        self.assertLessEqual(dist_c6_y1, 7.5)
+        self.assertLessEqual(dist_c7_y1, 7.5)
+        # JS must clean up old MH* holes and case-insensitive PINSYNC_ pours
+        js = generate_pcb_place_script(plan)
+        self.assertIn("staleHoleIds", js)
+        self.assertIn("toUpperCase().startsWith('PINSYNC_')", js)
 
 
 if __name__ == "__main__":

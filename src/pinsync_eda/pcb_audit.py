@@ -1160,6 +1160,140 @@ def audit_pcb_snapshot(
                     )
                 )
 
+    # Rule 11: Mounting hole collisions (duplicate/overlapping mounting holes OR mounting hole hitting component pads)
+    mounting_pads = [
+        p for p in snapshot.pads
+        if not p.component and (p.layer == LAYER_MULTI or p.number.strip().upper().startswith("MH"))
+    ]
+    for i in range(len(mounting_pads)):
+        h1 = mounting_pads[i]
+        r1 = max(h1.width_mm, h1.height_mm) / 2.0
+        for j in range(i + 1, len(mounting_pads)):
+            h2 = mounting_pads[j]
+            r2 = max(h2.width_mm, h2.height_mm) / 2.0
+            dist = math.hypot(h1.x_mm - h2.x_mm, h1.y_mm - h2.y_mm)
+            if dist < r1 + r2 + 0.5:
+                findings.append(
+                    PcbAuditFinding(
+                        code="PCB_MOUNTING_HOLE_COLLISION",
+                        severity="ERROR",
+                        location=f"{h1.number or 'MH'} <-> {h2.number or 'MH'}",
+                        message=f"Mounting holes {h1.number or 'MH'} and {h2.number or 'MH'} are only {dist:.2f} mm apart (min {r1 + r2 + 0.5:.2f} mm; duplicate hole?).",
+                        suggestion="Delete stale/duplicate mounting holes before placing new corner M3 holes.",
+                        metric_mm=round(dist, 3),
+                    )
+                )
+        for comp, cy in courtyards:
+            hbox = (h1.x_mm - r1, h1.y_mm - r1, h1.x_mm + r1, h1.y_mm + r1)
+            gap = _rect_distance(hbox, cy)
+            if gap < 0.5:
+                findings.append(
+                    PcbAuditFinding(
+                        code="PCB_MOUNTING_HOLE_COLLISION",
+                        severity="ERROR",
+                        location=f"{h1.number or 'MH'} <-> {comp.designator}",
+                        message=f"Mounting hole {h1.number or 'MH'} collides with component {comp.designator} (clearance {gap:.2f} mm < 0.50 mm).",
+                        suggestion=f"Move {comp.designator} clear of M3 mounting hole keepout or remove stale hole.",
+                        metric_mm=round(gap, 3),
+                    )
+                )
+
+    # Rule 12: Crystal load capacitors must sit directly adjacent to their crystal (not across MCU!)
+    for comp in snapshot.components:
+        if not _is_crystal(comp):
+            continue
+        xtal_sig_nets = {
+            p.net.strip().upper()
+            for p in pads_by_comp.get(comp.designator, [])
+            if p.net and not _is_power_net(p.net) and not _is_gnd_net(p.net)
+        }
+        if not xtal_sig_nets:
+            continue
+        for cap in snapshot.components:
+            if not cap.designator.strip().upper().startswith("C"):
+                continue
+            cap_nets = {p.net.strip().upper() for p in pads_by_comp.get(cap.designator, []) if p.net}
+            shared = sorted(cap_nets & xtal_sig_nets)
+            if not shared:
+                continue
+            dist = math.hypot(cap.x_mm - comp.x_mm, cap.y_mm - comp.y_mm)
+            if dist > 10.0:
+                findings.append(
+                    PcbAuditFinding(
+                        code="PCB_CRYSTAL_LOAD_CAP_TOO_FAR",
+                        severity="ERROR",
+                        location=f"{cap.designator} -> {comp.designator} ({shared[0]})",
+                        message=f"Crystal load cap {cap.designator} ({shared[0]}) is {dist:.2f} mm from {comp.designator} (max 10.0 mm).",
+                        suggestion=f"Place {cap.designator} directly beside {comp.designator} (<= 5 mm) to prevent oscillation failure.",
+                        metric_mm=round(dist, 3),
+                    )
+                )
+            elif dist > 6.5:
+                findings.append(
+                    PcbAuditFinding(
+                        code="PCB_CRYSTAL_LOAD_CAP_TOO_FAR",
+                        severity="WARNING",
+                        location=f"{cap.designator} -> {comp.designator} ({shared[0]})",
+                        message=f"Crystal load cap {cap.designator} ({shared[0]}) is {dist:.2f} mm from {comp.designator} (recommended <= 6.5 mm).",
+                        suggestion=f"Pull {cap.designator} closer to {comp.designator} pins.",
+                        metric_mm=round(dist, 3),
+                    )
+                )
+
+    # Rule 13: Edge-mating connectors (USB-C / Micro-USB / Audio/DC Jack / SD / RJ45) must sit near a board edge
+    if snapshot.board_outline is not None:
+        bo = snapshot.board_outline
+        for comp, cy in courtyards:
+            blob = f"{comp.name} {comp.footprint}".upper()
+            cnets = {p.net.strip().upper() for p in pads_by_comp.get(comp.designator, []) if p.net}
+            is_edge_jack = any(
+                k in blob for k in ("USB-C", "TYPE-C", "USB_C", "MICRO-USB", "USB-B", "RJ45", "HDMI", "DC_JACK", "AUDIO_JACK", "SD_CARD", "TF_CARD")
+            ) or (
+                comp.designator.strip().upper().startswith(("J", "USB", "CN"))
+                and len(pads_by_comp.get(comp.designator, [])) >= 8
+                and ("CC1" in cnets or "CC2" in cnets)
+            )
+            if not is_edge_jack:
+                continue
+            edge_dist = min(
+                abs(cy[0] - bo.min_x_mm),
+                abs(bo.max_x_mm - cy[2]),
+                abs(cy[1] - bo.min_y_mm),
+                abs(bo.max_y_mm - cy[3]),
+            )
+            if edge_dist > 4.5:
+                findings.append(
+                    PcbAuditFinding(
+                        code="PCB_EDGE_CONNECTOR_NOT_AT_EDGE",
+                        severity="ERROR",
+                        location=comp.designator,
+                        message=f"Edge-mating connector {comp.designator} is buried {edge_dist:.2f} mm inside board outline (max 4.5 mm for cable access).",
+                        suggestion=f"Snap {comp.designator} flush to a perimeter board edge with mating opening facing outward.",
+                        metric_mm=round(edge_dist, 3),
+                    )
+                )
+
+    # Rule 14: Silkscreen text outside board outline
+    if snapshot.board_outline is not None:
+        bo = snapshot.board_outline
+        for st in snapshot.silk_texts:
+            sbox = _silk_bbox(st)
+            if (
+                sbox[0] < bo.min_x_mm - 0.3
+                or sbox[2] > bo.max_x_mm + 0.3
+                or sbox[1] < bo.min_y_mm - 0.3
+                or sbox[3] > bo.max_y_mm + 0.3
+            ):
+                findings.append(
+                    PcbAuditFinding(
+                        code="PCB_SILKSCREEN_OUT_OF_BOARD",
+                        severity="WARNING",
+                        location=f"SILK:{st.text}",
+                        message=f"Silkscreen '{st.text}' extends outside the board outline and will be clipped during routing.",
+                        suggestion="Run `pinsync pcb-place --tidy-silkscreen` to pull designators inside the board outline.",
+                    )
+                )
+
     # Optional Schematic <-> PCB Parity & Placement Room Grouping
     room_groups: list[dict[str, Any]] = []
     if schematic_ir is not None:
