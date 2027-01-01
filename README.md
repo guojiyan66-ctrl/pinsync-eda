@@ -5,7 +5,7 @@
 > 参赛话题：`#嘉立创EDA AI生态热身赛`  
 > 参赛赛道：AI Agent 赛道（对应官方选题 #11：嵌入式开发 AI 助手）  
 > 目标版本：嘉立创 EDA 专业版（JLCEDA Pro）v4.1.118+（已全链路实测 v4.1.148）  
-> 回归测试：**76/76 单元测试通过**（含全量 13 个 JLCEDA JS 模板 `node --check` 语法与 Stage-1→Stage-2 严序门禁 + 13 项原理图几何门禁 + 10 项 PCB DFM 审计、HPWL 旋转预布局与 GND 覆铜/生产包闭环测试） · **零第三方必需依赖** · **原生 stdio MCP Server（14 个工具）** · **5 大厂商模型 5/5 实测通过**
+> 回归测试：**79/79 单元测试通过**（含全量 13 个 JLCEDA JS 模板 `node --check` 语法与 Stage-1→Stage-2 严序门禁 + 13 项原理图几何门禁 + 15 项 PCB DFM/走线拐角审计、HPWL 旋转预布局与 GND 覆铜/生产包闭环测试） · **零第三方必需依赖** · **原生 stdio MCP Server（14 个工具）** · **5 大厂商模型 5/5 实测通过**
 
 ---
 
@@ -91,7 +91,7 @@ pinsync synth-sch --firmware examples/case7_stm32_smart_controller/stm32_control
 **可打板级 `--board-ready` 真机实测（`STM32F103 + Type-C 5V→3.3V AMS1117 电源树 + 8MHz 外部晶振 + 双 I²C + SWD + VBUS_5V 继电器 S8050/SS14`，26 器件 / 9 模块 · `audit-layout` 13/13 PASS · 0 轮额外重试首轮直接收敛 · `0 DRC` · `0 Lint --strict-power` · `0 Diff`）**：
 
 ```bash
-# 一键生成可打板完整最小系统并联动 PCB 导入 + 10 项 DFM 审计
+# 一键生成可打板完整最小系统并联动 PCB 导入 + 15 项 DFM 审计
 pinsync synth-sch --firmware examples/case7_stm32_smart_controller/stm32_controller.h --name STM32_BoardReady --board-ready --out tmp/stm32_br --apply-live
 pinsync pcb-audit --live --schematic tmp/stm32_br/synth_ir.json --format markdown
 ```
@@ -100,7 +100,7 @@ pinsync pcb-audit --live --schematic tmp/stm32_br/synth_ir.json --format markdow
 |---|---|
 | ![STM32可打板级码生图真机实测](./docs/images/live_synth_stm32_boardready.png) | ![RP2040可打板级码生图真机实测](./docs/images/live_synth_rp2040_boardready.png) |
 
-> 同步真机实测 **完整 1-Click PCB 闭环**（`STM32可打板智能控制板_PinSync` · `PCB1`，全程零手调坐标，总耗时 66s）：`pinsync pcb-place --live --apply-live --board-outline --mounting-holes --tidy-silkscreen`（USB-C 自动 `180°` 贴顶边开口朝外 + `J1 | H1 | J2` 顶边一线齐平 + `J3` 贴底边 + 晶振与双 22pF 负载电容紧贴 MCU OSC 引脚 + 去耦电容竖向紧贴 VDD 焊盘 `0` 去耦警告 + 布局后 **Auto-Fit 自动紧致板框与水平居中至 `60.0×54.0 mm`** + 完整封装包络丝印避让黄框）→ `pinsync pcb-finish --autoroute --clear-routing --pour-gnd --export-preview --export-fab`（嘉立创 `ULTRA_FAST` 引擎 20.0s 100% 布通 + 双层实心 GND 铺铜 + `objs[0]` 槽孔冲突冗余 GND 线段全自动自愈 + 内置 IPC-2221 线宽/过孔/LDO 热核算 + 15 文件 Gerber 发布包自动核验 → **14 项 PCB DFM 审计 `PASS`：`0 Errors · 0 原生 DRC · 0 未布飞线 · 0 去耦警告`**）。
+> 同步真机实测 **完整 1-Click PCB 闭环**（`STM32可打板智能控制板_PinSync` · `PCB1`，全程零手调坐标，总耗时 66s）：`pinsync pcb-place --live --apply-live --board-outline --mounting-holes --tidy-silkscreen`（USB-C 自动 `180°` 贴顶边开口朝外 + `J1 | H1 | J2` 顶边一线齐平 + `J3` 贴底边 + 晶振与双 22pF 负载电容紧贴 MCU OSC 引脚 + 去耦电容竖向紧贴 VDD 焊盘 `0` 去耦警告 + 布局后 **Auto-Fit 自动紧致板框与水平居中至 `60.0×54.0 mm`** + 完整封装包络丝印避让黄框）→ `pinsync pcb-finish --autoroute --clear-routing --pour-gnd --export-preview --export-fab`（嘉立创 `ULTRA_FAST` 引擎 20.0s 100% 布通 + 双层实心 GND 铺铜 + `objs[0]` 槽孔冲突冗余 GND 线段全自动自愈 + 内置 IPC-2221 线宽/过孔/LDO 热核算 + 15 文件 Gerber 发布包自动核验 → **`0 原生 DRC · 0 未布飞线 · 0 去耦警告 · 0 丝印冲突`**，新增的 Rule 15 走线拐角质检还在真机复验中精准抓出了自动布线器遗留的 1 处 `3V3` 45° 锐角 Y 分叉与 2 处 `GND` 90° 拐角）。
 >
 > ![STM32全流程自动布局布线PCB真机实测](./docs/images/live_pcb_stm32_routed.png)
 
@@ -172,7 +172,7 @@ PinSync-EDA 内置零第三方依赖的 stdio JSON-RPC 2.0 MCP Server（同时�
 | `pinsync_search_part` | 检索声明式立创/JLCPCB 器件库（`rules/lcsc_parts.yaml`，支持按基础库/分类过滤） |
 | `pinsync_tidy` | 存量原理图原地美化或 `--relayout` 全画布重排（含电气等价证明 + PMARS Refine 自愈） |
 | `pinsync_audit_layout` | 只读 13 项几何与视觉质检门禁（框间距、标题实高、A4 边界、标题栏、标签/属性/电源符号碰撞、器件与文字出框、导线覆盖引脚杆身 `WIRE_PIN_OVERLAP`、电气 DRC 分级校验） |
-| `pinsync_pcb_audit` | 只读 14 项 PCB DFM、布局与 DRC 审计（原生 DRC 树、未布飞线、去耦电容/晶振/晶振负载电容距离、安装孔碰撞、USB-C 接口贴边、丝印压焊盘/出板边、JLCPCB 线宽/过孔/板边安全距、封装重叠及原理图 BOM 核对与分房建议） |
+| `pinsync_pcb_audit` | 只读 15 项 PCB DFM、布局、走线拐角与 DRC 审计（原生 DRC 树、未布飞线、去耦电容/晶振/晶振负载电容距离、安装孔碰撞、USB-C 接口贴边、丝印压焊盘/出板边、JLCPCB 线宽/过孔/板边安全距、封装重叠、锐角 `<85°` 酸蚀陷阱与 `90°` 走线拐角自动检测，及原理图 BOM 核对与分房建议） |
 | `pinsync_pcb_place` | PCB 侧一键引脚重心模块化布局（USB-C 自动贴顶边朝外、顶/侧/底边接插件对齐与竖贴旋转、晶振与负载电容配对紧贴 MCU OSC 脚、去耦电容竖向紧贴 VDD 焊盘、Auto-Fit 自动紧致居中板框、HPWL `0°/90°/180°/270°` 最短飞线优化、幂等 4× M3 安装孔与完整封装包络丝印避黄框） |
 | `pinsync_pcb_finish` | PCB 侧一键收尾管线：默认 `ULTRA_FAST` 极速自动布线（宽电源线类 + `ignoreNets`）、双层实心 GND 铺铜（大小写无关幂等清理 + `objs[0]` 槽孔冲突冗余 GND 线段自动自愈）、IPC-2221 载流与 LDO 热核算、矢量 SVG 视觉预览、以及带**未布飞线/碰撞安全门禁 + Gerber 发布包图层核验**的 JLCPCB 打板三件套导出 |
 
@@ -267,7 +267,7 @@ pinsync tidy --project PinSync_Relayout_Demo --relayout --out tmp/relayout_out
 # 8. 只读几何与视觉质检门禁（检查框间距、A4 边界、标题栏、文字碰撞与 DRC）
 pinsync audit-layout --project PinSync_Relayout_Demo --format markdown
 
-# 8b. PCB 侧 10 项 DFM/布局/丝印/板边/DRC 审计（支持在线 --live 或离线 .eprj3/.epcb2/.json + --schematic BOM 核对与分房）
+# 8b. PCB 侧 15 项 DFM/布局/走线拐角/丝印/板边/DRC 审计（支持在线 --live 或离线 .eprj3/.epcb2/.json + --schematic BOM 核对与分房）
 pinsync pcb-audit --live --project MyBoard --schematic tmp/ir.json --format markdown
 
 # 8c. PCB 模块化自动预布局（HPWL 朝向优化 + 圆角板框 + 4x M3 定位孔 + 丝印避焊盘）
@@ -279,7 +279,7 @@ pinsync pcb-finish --pour-gnd --export-fab --project MyBoard --out tmp/pcb_finis
 # 9. 启动原生零依赖 stdio MCP Server（14 个原生工具）
 pinsync mcp
 
-# 10. 运行单元测试（76/76，含全模板 Node 语法校验与 PCB 预布局/收尾测试）与多厂商大模型统一评测矩阵（输出 benchmarks/RESULTS.md）
+# 10. 运行单元测试（79/79，含全模板 Node 语法校验、15 项 PCB 审计与 PCB 预布局/收尾测试）与多厂商大模型统一评测矩阵（输出 benchmarks/RESULTS.md）
 python -m unittest discover -s tests -v
 python benchmarks/run_matrix.py --deterministic --verify-compile
 ```
@@ -290,14 +290,14 @@ python benchmarks/run_matrix.py --deterministic --verify-compile
 
 ```text
 pinsync-eda/
-├── src/pinsync_eda/       # 核心引擎：双通道提取(.esch2 几何求解)、5-MCU/AF/电压域体检、预处理器级固件 Diff、改版语义 Diff(sch-diff)、BSP、AI ECO、可打板/插接底板双模式码生图、重排、13 项原理图几何门禁+Refine、10 项 PCB DFM 审计(pcb-audit) + PCB 预布局(pcb-place) + PCB 覆铜/自动布线/打板包(pcb-finish)、14 工具 MCP Server 与 importlib.resources JS 模板引擎（js_loader.py）
+├── src/pinsync_eda/       # 核心引擎：双通道提取(.esch2 几何求解)、5-MCU/AF/电压域体检、预处理器级固件 Diff、改版语义 Diff(sch-diff)、BSP、AI ECO、可打板/插接底板双模式码生图、重排、13 项原理图几何门禁+Refine、15 项 PCB DFM/拐角审计(pcb-audit) + PCB 预布局(pcb-place) + PCB 覆铜/自动布线/打板包(pcb-finish)、14 工具 MCP Server 与 importlib.resources JS 模板引擎（js_loader.py）
 │   └── js_templates/      # 13 个独立 JLCEDA Pro Source/PCB API JS 模板（含 @include 复用片段，零 Python f-string 转义，wheel 打包安全）
 ├── rules/                 # 声明式 5-MCU 规则库、立创/JLCPCB 基础件库（lcsc_parts.yaml）、防遮挡绘图规范（drafting_standards.yaml）与 PCB DFM 规范（pcb_dfm_standards.yaml）
 ├── skills/pinsync-eda/    # 通用 Agent Skill（SKILL.md，适配 Antigravity / Claude Code / Codex / Trae）
 ├── examples/              # 8 个可运行案例（含 555 呼吸灯、正常/错配/陷阱/跨芯片/残缺工程、ESP32 气象站与 STM32 控制器）
 ├── benchmarks/            # 多模型统一评测脚本与 5 大厂商实测日志/报告（benchmarks/RESULTS.md）
 ├── docs/images/           # JLCEDA Pro v4.1.148 真机实测导出高清成果图
-├── tests/                 # 76 项单元测试与回归测试（含全量 13 模板 node --check 与双阶段严序门禁、AF/电压域 ERC、预处理器解析、sch-diff、可打板与插接底板合成、13 项原理图几何门禁/Refine、10 项 PCB DFM 审计与 PCB 预布局/覆铜/生产包）
+├── tests/                 # 79 项单元测试与回归测试（含全量 13 模板 node --check 与双阶段严序门禁、AF/电压域 ERC、预处理器解析、sch-diff、可打板与插接底板合成、13 项原理图几何门禁/Refine、15 项 PCB DFM/拐角审计与 PCB 预布局/覆铜/生产包）
 ├── ACCEPTANCE.md          # 立项目标验收表与验证命令
 └── README.md
 ```

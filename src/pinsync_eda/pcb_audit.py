@@ -2,7 +2,7 @@
 
 Closes the hardware engineering loop from schematic to PCB layout with dual-channel
 support (live JLCEDA Pro v4.1.118+ via `js_templates/pcb_audit.js`, plus offline
-`.eprj3`/`.epcb2`/`.json` parsing) and 10 JLCPCB-calibrated rules inspired by
+`.eprj3`/`.epcb2`/`.json` parsing) and 15 JLCPCB-calibrated rules inspired by
 `kicad-placement-mcp`, `RolandWa/KiCAD_Custom_DRC`, and `easyeda-mcp-pro`:
 
 1.  `PCB_DRC_VIOLATION`: Native JLCEDA `pcb_Drc.check` grouped-tree violations.
@@ -20,6 +20,16 @@ support (live JLCEDA Pro v4.1.118+ via `js_templates/pcb_audit.js`, plus offline
 9.  `PCB_BOARD_EDGE_CLEARANCE`: Copper pads/vias/tracks outside the board outline
     or closer than `0.30mm` to the board edge.
 10. `PCB_COMPONENT_COURTYARD_OVERLAP`: Same-layer component pad hulls overlapping.
+11. `PCB_MOUNTING_HOLE_COLLISION`: Duplicate/overlapping mounting holes or holes
+    hitting component pads (`< 0.50mm`).
+12. `PCB_CRYSTAL_LOAD_CAP_TOO_FAR`: Crystal load capacitors stranded away from
+    their crystal (`> 6.5mm` warn, `> 10.0mm` error).
+13. `PCB_EDGE_CONNECTOR_NOT_AT_EDGE`: Edge-mating connectors (USB-C, jacks, SD)
+    buried `> 4.5mm` inside the board outline.
+14. `PCB_SILKSCREEN_OUT_OF_BOARD`: Silkscreen text clipped outside board outline.
+15. `PCB_ACUTE_TRACE_BEND` / `PCB_RIGHT_ANGLE_TRACE_BEND`: Free-standing acute
+    (`< 85°`, acid-trap ERROR) or 90° right-angle (`85°..95°`, WARNING) trace
+    bends outside pads/vias; standard 135° obtuse miter bends pass cleanly.
 
 Optional schematic cross-check (`--schematic`) additionally verifies Schematic <->
 PCB component parity and suggests functional PCB placement rooms.
@@ -236,7 +246,7 @@ class PcbAuditReport:
             "",
         ]
         if not self.findings:
-            lines.append("All 10 PCB DFM, placement, silkscreen, and clearance checks passed with 0 issues.")
+            lines.append("All 15 PCB DFM, placement, routing-angle, silkscreen, and clearance checks passed with 0 issues.")
         else:
             lines.append("| Severity | Code | Location | Details | Recommendation |")
             lines.append("|---|---|---|---|---|")
@@ -815,13 +825,184 @@ def _suggest_pcb_rooms_from_schematic(sch_ir: HardwareIR) -> list[dict[str, Any]
     return [{"room": k, "designators": sorted(v)} for k, v in rooms.items() if v]
 
 
+def _audit_trace_bend_angles(
+    snapshot: PcbSnapshot,
+    cfg: dict[str, Any],
+) -> list[PcbAuditFinding]:
+    """Rule 15: Detect free-standing acute (< 85 deg) acid-trap bends and 90-deg bends.
+
+    Standard 135-deg obtuse miter bends (45-deg chamfer / trapezoid transitions) and
+    branches anchored directly on copper pads or vias are accepted with 0 false positives.
+    """
+    if len(snapshot.tracks) < 2:
+        return []
+
+    acute_err_deg = float(cfg.get("acuteBendErrorDeg", 85.0))
+    right_warn_deg = float(cfg.get("rightAngleWarnDeg", 95.0))
+    merge_tol_mm = 0.03
+    cell_mm = 0.05
+    pad_margin_mm = 0.15
+
+    # Spatial grouping of connected track endpoints per (layer, net)
+    # node_records[(layer, net_key)] -> list of [x, y, [(ux, uy), ...]]
+    node_records: dict[tuple[int, str], list[list[Any]]] = {}
+    node_grid: dict[tuple[int, str, int, int], list[int]] = {}
+
+    def _add_endpoint(layer: int, net_key: str, x: float, y: float, dx: float, dy: float) -> None:
+        seg_len = math.hypot(dx, dy)
+        if seg_len < 0.05:
+            return
+        ux, uy = dx / seg_len, dy / seg_len
+        group_key = (layer, net_key)
+        nodes = node_records.setdefault(group_key, [])
+        cx = int(math.floor(x / cell_mm))
+        cy = int(math.floor(y / cell_mm))
+        found_idx = -1
+        for gx in (cx - 1, cx, cx + 1):
+            for gy in (cy - 1, cy, cy + 1):
+                for idx in node_grid.get((layer, net_key, gx, gy), ()):
+                    nx, ny = nodes[idx][0], nodes[idx][1]
+                    if math.hypot(x - nx, y - ny) <= merge_tol_mm:
+                        found_idx = idx
+                        break
+                if found_idx >= 0:
+                    break
+            if found_idx >= 0:
+                break
+        if found_idx >= 0:
+            nodes[found_idx][2].append((ux, uy))
+        else:
+            new_idx = len(nodes)
+            nodes.append([x, y, [(ux, uy)]])
+            node_grid.setdefault((layer, net_key, cx, cy), []).append(new_idx)
+
+    for tr in snapshot.tracks:
+        dx = tr.end_x_mm - tr.start_x_mm
+        dy = tr.end_y_mm - tr.start_y_mm
+        if math.hypot(dx, dy) < 0.05:
+            continue
+        net_key = tr.net.strip().upper()
+        _add_endpoint(tr.layer, net_key, tr.start_x_mm, tr.start_y_mm, dx, dy)
+        _add_endpoint(tr.layer, net_key, tr.end_x_mm, tr.end_y_mm, -dx, -dy)
+
+    # Pre-index pads by copper layer and vias for fast pad/via vertex exclusion
+    pads_by_layer: dict[int, list[tuple[float, float, float, float]]] = {}
+    multi_pads: list[tuple[float, float, float, float]] = []
+    for p in snapshot.pads:
+        hw = max(0.1, p.width_mm / 2.0) + pad_margin_mm
+        hh = max(0.1, p.height_mm / 2.0) + pad_margin_mm
+        box = (p.x_mm - hw, p.y_mm - hh, p.x_mm + hw, p.y_mm + hh)
+        if p.layer == LAYER_MULTI:
+            multi_pads.append(box)
+        else:
+            pads_by_layer.setdefault(p.layer, []).append(box)
+
+    via_circles = [
+        (v.x_mm, v.y_mm, max(0.15, v.diameter_mm / 2.0) + pad_margin_mm)
+        for v in snapshot.vias
+    ]
+
+    def _on_pad_or_via(layer: int, x: float, y: float) -> bool:
+        for bx0, by0, bx1, by1 in pads_by_layer.get(layer, ()):
+            if bx0 <= x <= bx1 and by0 <= y <= by1:
+                return True
+        for bx0, by0, bx1, by1 in multi_pads:
+            if bx0 <= x <= bx1 and by0 <= y <= by1:
+                return True
+        for vx, vy, vr in via_circles:
+            if math.hypot(x - vx, y - vy) <= vr:
+                return True
+        return False
+
+    acute_hits: list[tuple[float, int, str, float, float, bool]] = []
+    right_hits: list[tuple[float, int, str, float, float]] = []
+
+    for (layer, net_key), nodes in node_records.items():
+        for x, y, vecs in nodes:
+            if len(vecs) < 2:
+                continue
+            if _on_pad_or_via(layer, x, y):
+                continue
+            if len(vecs) == 2:
+                (ux1, uy1), (ux2, uy2) = vecs
+                cos_val = max(-1.0, min(1.0, ux1 * ux2 + uy1 * uy2))
+                ang = math.degrees(math.acos(cos_val))
+                if 2.0 < ang < acute_err_deg - 1e-4:
+                    acute_hits.append((ang, layer, net_key, x, y, False))
+                elif acute_err_deg - 1e-4 <= ang <= right_warn_deg + 1e-4:
+                    right_hits.append((ang, layer, net_key, x, y))
+            else:
+                # Multi-way T/Y junction: allow 90-deg T-junctions, flag acute (<85 deg) acid-trap branches
+                worst_acute = 180.0
+                for i in range(len(vecs)):
+                    ux1, uy1 = vecs[i]
+                    for j in range(i + 1, len(vecs)):
+                        ux2, uy2 = vecs[j]
+                        cos_val = max(-1.0, min(1.0, ux1 * ux2 + uy1 * uy2))
+                        ang = math.degrees(math.acos(cos_val))
+                        if 2.0 < ang < acute_err_deg - 1e-4 and ang < worst_acute:
+                            worst_acute = ang
+                if worst_acute < acute_err_deg:
+                    acute_hits.append((worst_acute, layer, net_key, x, y, True))
+
+    findings: list[PcbAuditFinding] = []
+    for ang, layer, net_key, x, y, is_junction in acute_hits[:10]:
+        kind = "Y-junction" if is_junction else "trace bend"
+        net_label = net_key or f"L{layer}"
+        findings.append(
+            PcbAuditFinding(
+                code="PCB_ACUTE_TRACE_BEND",
+                severity="ERROR",
+                location=f"{net_label} @ L{layer}({x:.1f},{y:.1f}mm)",
+                message=f"Acute {ang:.1f}° {kind} on net '{net_label}' (layer L{layer}) risks copper acid-trap during etching (< {acute_err_deg:.0f}°).",
+                suggestion="Replace acute corner with a 135° obtuse miter bend (45° chamfer) or curved arc.",
+                metric_mm=round(ang, 1),
+            )
+        )
+    if len(acute_hits) > 10:
+        findings.append(
+            PcbAuditFinding(
+                code="PCB_ACUTE_TRACE_BEND",
+                severity="ERROR",
+                location="TRACK_ANGLES",
+                message=f"... plus {len(acute_hits) - 10} additional acute (< {acute_err_deg:.0f}°) trace bend(s) ({len(acute_hits)} total).",
+                suggestion="Re-route sharp acute bends using 135° obtuse transitions across all copper layers.",
+            )
+        )
+
+    for ang, layer, net_key, x, y in right_hits[:10]:
+        net_label = net_key or f"L{layer}"
+        findings.append(
+            PcbAuditFinding(
+                code="PCB_RIGHT_ANGLE_TRACE_BEND",
+                severity="WARNING",
+                location=f"{net_label} @ L{layer}({x:.1f},{y:.1f}mm)",
+                message=f"Right-angle ({ang:.1f}°) trace bend on net '{net_label}' (layer L{layer}); prefer two 135° obtuse bends.",
+                suggestion="Chamfer 90° corner with a 45° miter segment (135° trapezoid transition) or arc for cleaner impedance/DFM.",
+                metric_mm=round(ang, 1),
+            )
+        )
+    if len(right_hits) > 10:
+        findings.append(
+            PcbAuditFinding(
+                code="PCB_RIGHT_ANGLE_TRACE_BEND",
+                severity="WARNING",
+                location="TRACK_ANGLES",
+                message=f"... plus {len(right_hits) - 10} additional 90° right-angle trace bend(s) ({len(right_hits)} total).",
+                suggestion="Chamfer 90° bends into 135° obtuse miter corners.",
+            )
+        )
+
+    return findings
+
+
 def audit_pcb_snapshot(
     snapshot: PcbSnapshot,
     *,
     dfm_overrides: dict[str, Any] | None = None,
     schematic_ir: HardwareIR | None = None,
 ) -> PcbAuditReport:
-    """Run all 10 deterministic PCB DFM, placement, silkscreen, and DRC checks."""
+    """Run all 15 deterministic PCB DFM, placement, routing-angle, silkscreen, and DRC checks."""
     cfg = get_pcb_dfm_params(overrides=dfm_overrides)
     findings: list[PcbAuditFinding] = []
 
@@ -1293,6 +1474,9 @@ def audit_pcb_snapshot(
                         suggestion="Run `pinsync pcb-place --tidy-silkscreen` to pull designators inside the board outline.",
                     )
                 )
+
+    # Rule 15: Trace bend angles (acute < 85 deg acid-trap ERROR, 90 deg right-angle WARNING; 135 deg miter PASS)
+    findings.extend(_audit_trace_bend_angles(snapshot, cfg))
 
     # Optional Schematic <-> PCB Parity & Placement Room Grouping
     room_groups: list[dict[str, Any]] = []

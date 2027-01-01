@@ -23,3 +23,7 @@ fabrication:
   min_via_annular_ring_warn_mm: 0.13
   min_silkscreen_height_mm: 0.80
   min_silkscreen_stroke_mm: 0.15
+
+routing:
+  acute_bend_error_deg: 85.0       # < 85 deg free-standing bend/Y-junction = acid-trap ERROR
+  right_angle_warn_deg: 95.0       # 85..95 deg 2-way bend = 90-deg WARNING (prefer 135-deg miter)

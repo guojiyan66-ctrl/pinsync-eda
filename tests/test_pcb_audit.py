@@ -279,6 +279,57 @@ class TestModule4PcbAudit(unittest.TestCase):
             self.assertFalse(mcp_res["result"]["isError"])
             self.assertTrue(mcp_res["result"]["structuredContent"]["passed"])
 
+    def test_rule15_trace_bend_angles_accepts_135_and_pad_fanout_flags_acute_and_90(self) -> None:
+        # 1. Clean 135-deg trapezoid miter (vertical -> 45-deg -> horizontal), normal 90-deg T-junction,
+        #    and pad/via-centered 45/90 fanouts must ALL pass with 0 findings.
+        snap_ok = _clean_snapshot()
+        snap_ok.tracks.extend(
+            [
+                # Standard 135-deg trapezoid transition on 3V3 (two 135-deg obtuse bends)
+                PcbTrack(net="3V3", layer=LAYER_TOP, start_x_mm=10.0, start_y_mm=10.0, end_x_mm=10.0, end_y_mm=14.0, width_mm=0.40),
+                PcbTrack(net="3V3", layer=LAYER_TOP, start_x_mm=10.0, start_y_mm=14.0, end_x_mm=12.0, end_y_mm=16.0, width_mm=0.40),
+                PcbTrack(net="3V3", layer=LAYER_TOP, start_x_mm=12.0, start_y_mm=16.0, end_x_mm=16.0, end_y_mm=16.0, width_mm=0.40),
+                # Normal 90-deg T-junction on SPI_SCK (should NOT warn)
+                PcbTrack(net="SPI_SCK", layer=LAYER_TOP, start_x_mm=30.0, start_y_mm=10.0, end_x_mm=34.0, end_y_mm=10.0, width_mm=0.20),
+                PcbTrack(net="SPI_SCK", layer=LAYER_TOP, start_x_mm=34.0, start_y_mm=10.0, end_x_mm=38.0, end_y_mm=10.0, width_mm=0.20),
+                PcbTrack(net="SPI_SCK", layer=LAYER_TOP, start_x_mm=34.0, start_y_mm=10.0, end_x_mm=34.0, end_y_mm=14.0, width_mm=0.20),
+                # 45-deg acute fanout anchored right on GND via (17.0, 20.5) -> covered by via copper, 0 false positives
+                PcbTrack(net="GND", layer=LAYER_TOP, start_x_mm=17.0, start_y_mm=20.5, end_x_mm=17.0, end_y_mm=24.0, width_mm=0.30),
+                PcbTrack(net="GND", layer=LAYER_TOP, start_x_mm=17.0, start_y_mm=20.5, end_x_mm=19.0, end_y_mm=22.5, width_mm=0.30),
+            ]
+        )
+        rep_ok = audit_pcb_snapshot(snap_ok)
+        angle_codes_ok = {
+            f.code for f in rep_ok.findings if f.code in ("PCB_ACUTE_TRACE_BEND", "PCB_RIGHT_ANGLE_TRACE_BEND")
+        }
+        self.assertEqual(angle_codes_ok, set(), msg=rep_ok.to_markdown())
+        self.assertTrue(rep_ok.passed, msg=rep_ok.to_markdown())
+
+        # 2. Free-standing acute 45-deg bend (ERROR), acute Y-junction (ERROR), and 90-deg corner (WARNING)
+        snap_bad = _clean_snapshot()
+        snap_bad.tracks.extend(
+            [
+                # Free-standing 45-deg acute acid-trap bend at (28.0, 28.0)
+                PcbTrack(net="UART_TX", layer=LAYER_TOP, start_x_mm=28.0, start_y_mm=24.0, end_x_mm=28.0, end_y_mm=28.0, width_mm=0.20),
+                PcbTrack(net="UART_TX", layer=LAYER_TOP, start_x_mm=28.0, start_y_mm=28.0, end_x_mm=30.0, end_y_mm=26.0, width_mm=0.20),
+                # Free-standing 90-deg right-angle bend at (35.0, 28.0)
+                PcbTrack(net="UART_RX", layer=LAYER_TOP, start_x_mm=35.0, start_y_mm=24.0, end_x_mm=35.0, end_y_mm=28.0, width_mm=0.20),
+                PcbTrack(net="UART_RX", layer=LAYER_TOP, start_x_mm=35.0, start_y_mm=28.0, end_x_mm=39.0, end_y_mm=28.0, width_mm=0.20),
+                # Free-standing acute 45-deg Y-junction at (32.0, 12.0)
+                PcbTrack(net="I2C_SCL", layer=LAYER_TOP, start_x_mm=28.0, start_y_mm=12.0, end_x_mm=32.0, end_y_mm=12.0, width_mm=0.20),
+                PcbTrack(net="I2C_SCL", layer=LAYER_TOP, start_x_mm=32.0, start_y_mm=12.0, end_x_mm=36.0, end_y_mm=12.0, width_mm=0.20),
+                PcbTrack(net="I2C_SCL", layer=LAYER_TOP, start_x_mm=32.0, start_y_mm=12.0, end_x_mm=34.0, end_y_mm=14.0, width_mm=0.20),
+            ]
+        )
+        rep_bad = audit_pcb_snapshot(snap_bad)
+        self.assertFalse(rep_bad.passed)
+        acute_findings = [f for f in rep_bad.findings if f.code == "PCB_ACUTE_TRACE_BEND"]
+        right_findings = [f for f in rep_bad.findings if f.code == "PCB_RIGHT_ANGLE_TRACE_BEND"]
+        self.assertEqual(len(acute_findings), 2, msg=rep_bad.to_markdown())  # 45-deg bend + acute Y-junction
+        self.assertTrue(all(f.severity == "ERROR" for f in acute_findings))
+        self.assertEqual(len(right_findings), 1, msg=rep_bad.to_markdown())  # 90-deg corner
+        self.assertEqual(right_findings[0].severity, "WARNING")
+
 
 if __name__ == "__main__":
     unittest.main()

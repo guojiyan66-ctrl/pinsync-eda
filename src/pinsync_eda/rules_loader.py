@@ -345,6 +345,7 @@ def get_pcb_dfm_params(
     placement = raw.get("placement") if isinstance(raw.get("placement"), dict) else {}
     clearance = raw.get("clearance") if isinstance(raw.get("clearance"), dict) else {}
     fab = raw.get("fabrication") if isinstance(raw.get("fabrication"), dict) else {}
+    routing = raw.get("routing") if isinstance(raw.get("routing"), dict) else {}
 
     params: dict[str, Any] = {
         "fabProfile": str(raw.get("fab_profile", "JLCPCB_STANDARD")),
@@ -362,6 +363,8 @@ def get_pcb_dfm_params(
         "minViaAnnularRingWarnMm": float(fab.get("min_via_annular_ring_warn_mm", 0.13)),
         "minSilkscreenHeightMm": float(fab.get("min_silkscreen_height_mm", 0.80)),
         "minSilkscreenStrokeMm": float(fab.get("min_silkscreen_stroke_mm", 0.15)),
+        "acuteBendErrorDeg": float(routing.get("acute_bend_error_deg", 85.0)),
+        "rightAngleWarnDeg": float(routing.get("right_angle_warn_deg", 95.0)),
     }
     if overrides:
         params.update(overrides)
