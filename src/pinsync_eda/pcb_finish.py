@@ -12,10 +12,12 @@ from __future__ import annotations
 import base64
 from dataclasses import dataclass, field
 import json
+import math
 from pathlib import Path
 import tempfile
 import time
 from typing import Any
+import zipfile
 
 from pinsync_eda.extractors.lceda_cli import (
     _run_cli,
@@ -108,6 +110,8 @@ class PcbFinishReport:
     fab_blocked_reason: str = ""
     fab_files: dict[str, str] = field(default_factory=dict)
     fab_errors: list[str] = field(default_factory=list)
+    gerber_release_audit: dict[str, Any] | None = None
+    power_thermal_budget: dict[str, Any] | None = None
     after_audit: dict[str, Any] | None = None
 
     def to_dict(self) -> dict[str, Any]:
@@ -131,6 +135,8 @@ class PcbFinishReport:
             "fab_blocked_reason": self.fab_blocked_reason,
             "fab_files": self.fab_files,
             "fab_errors": self.fab_errors,
+            "gerber_release_audit": self.gerber_release_audit,
+            "power_thermal_budget": self.power_thermal_budget,
             "after_audit": self.after_audit,
         }
 
@@ -160,6 +166,20 @@ class PcbFinishReport:
                     lines.append(f"  - `{kind}`: `{path}`")
             if self.fab_errors:
                 lines.append(f"- **Fab Export Warnings**: `{'; '.join(self.fab_errors)}`")
+        if self.gerber_release_audit:
+            ga = self.gerber_release_audit
+            lines.append(
+                f"- **Gerber Release Pack Audit**: Passed=`{ga.get('passed')}` | "
+                f"Files=`{ga.get('file_count')}` | Missing Layers=`{ga.get('missing_layers') or 'none'}`"
+            )
+        if self.power_thermal_budget:
+            pb = self.power_thermal_budget
+            lines.append(
+                f"- **IPC-2221 Power & Thermal Check**: "
+                f"500mA Trace Min=`{pb['trace_500ma_min_mm']}mm` | "
+                f"0.3mm Via Rating=`{pb['via_03mm_rating_a']}A` | "
+                f"LDO Tj=`{pb['ldo_tj_c']}°C` (margin `{pb['ldo_margin_c']}°C`)"
+            )
         if self.after_audit:
             stats = self.after_audit.get("stats") or {}
             lines.append(
@@ -170,6 +190,111 @@ class PcbFinishReport:
                 f"Unrouted Ratlines=`{stats.get('ratlines', 'N/A')}`"
             )
         return "\n".join(lines) + "\n"
+
+
+def compute_pcb_power_budget(
+    *,
+    rail_current_a: float = 0.5,
+    copper_oz: float = 1.0,
+    temp_rise_c: float = 10.0,
+    via_drill_mm: float = 0.30,
+    ldo_vin_v: float = 5.0,
+    ldo_vout_v: float = 3.3,
+    ldo_current_a: float = 0.20,
+    ldo_theta_ja_c_per_w: float = 65.0,
+    ambient_c: float = 25.0,
+) -> dict[str, Any]:
+    """Deterministic zero-dep IPC-2221 trace-width, via-current, and LDO thermal budget (inspired by `pcbcalc.py`)."""
+    # IPC-2221 external layer: I = 0.048 * dT^0.44 * A_mil2^0.725
+    area_mil2 = (max(0.05, rail_current_a) / (0.048 * (max(1.0, temp_rise_c) ** 0.44))) ** (1.0 / 0.725)
+    thickness_mil = copper_oz * 1.378
+    width_mil = area_mil2 / thickness_mil
+    width_mm = width_mil * MM_PER_MIL
+    rec_width_mm = width_mm * 1.25  # +25% engineering margin
+
+    # Standard 0.30 mm plated barrel (25 um Cu plating, IPC-2221 internal constant 0.024, 0.7x derating)
+    plating_mm = 0.025
+    barrel_area_mm2 = math.pi * (via_drill_mm + plating_mm) * plating_mm
+    barrel_area_mil2 = barrel_area_mm2 / (MM_PER_MIL ** 2)
+    via_rating_a = 0.024 * (max(1.0, temp_rise_c) ** 0.44) * (barrel_area_mil2 ** 0.725) * 0.7
+
+    # LDO thermal budget
+    p_diss_w = max(0.0, (ldo_vin_v - ldo_vout_v) * ldo_current_a)
+    tj_c = ambient_c + p_diss_w * ldo_theta_ja_c_per_w
+    margin_c = 125.0 - tj_c
+
+    return {
+        "trace_500ma_min_mm": round(width_mm, 3),
+        "trace_500ma_rec_mm": round(rec_width_mm, 3),
+        "via_03mm_rating_a": round(via_rating_a, 3),
+        "ldo_power_w": round(p_diss_w, 3),
+        "ldo_tj_c": round(tj_c, 1),
+        "ldo_margin_c": round(margin_c, 1),
+        "thermal_pass": tj_c < 105.0,
+    }
+
+
+def audit_gerber_release_zip(zip_path: str | Path, *, expected_layers: int = 2) -> dict[str, Any]:
+    """Verify exported JLCPCB Gerber.zip contains all required non-empty manufacturing layers (inspired by `audit_release.py`)."""
+    p = Path(zip_path)
+    if not p.exists():
+        return {"passed": False, "file_count": 0, "missing_layers": ["gerber_zip_missing"], "errors": [f"Not found: {p}"]}
+
+    found_kinds: dict[str, list[str]] = {
+        "top_copper": [],
+        "bottom_copper": [],
+        "top_mask": [],
+        "bottom_mask": [],
+        "top_silk": [],
+        "bottom_silk": [],
+        "outline": [],
+        "drill": [],
+    }
+    errors: list[str] = []
+    file_count = 0
+
+    try:
+        with zipfile.ZipFile(p, "r") as zf:
+            for info in zf.infolist():
+                if info.is_dir():
+                    continue
+                file_count += 1
+                name_u = Path(info.filename).name.upper()
+                if info.file_size == 0:
+                    errors.append(f"Empty Gerber file: {info.filename}")
+                if name_u.endswith((".GTL", "_TOPLAYER.GER", "F_CU.GBR")) or "TOPLAYER" in name_u:
+                    found_kinds["top_copper"].append(info.filename)
+                elif name_u.endswith((".GBL", "_BOTTOMLAYER.GER", "B_CU.GBR")) or "BOTTOMLAYER" in name_u:
+                    found_kinds["bottom_copper"].append(info.filename)
+                elif name_u.endswith((".GTS", "_TOPSOLDERMASK.GER")) or "TOPSOLDERMASK" in name_u:
+                    found_kinds["top_mask"].append(info.filename)
+                elif name_u.endswith((".GBS", "_BOTTOMSOLDERMASK.GER")) or "BOTTOMSOLDERMASK" in name_u:
+                    found_kinds["bottom_mask"].append(info.filename)
+                elif name_u.endswith((".GTO", "_TOPSILKSCREEN.GER")) or "TOPSILKSCREEN" in name_u:
+                    found_kinds["top_silk"].append(info.filename)
+                elif name_u.endswith((".GBO", "_BOTTOMSILKSCREEN.GER")) or "BOTTOMSILKSCREEN" in name_u:
+                    found_kinds["bottom_silk"].append(info.filename)
+                elif name_u.endswith((".GKO", ".GM1", "_BOARDOUTLINE.GER")) or "OUTLINE" in name_u or "EDGE_CUTS" in name_u:
+                    found_kinds["outline"].append(info.filename)
+                elif name_u.endswith((".DRL", ".XLN", ".TXT")) and ("DRILL" in name_u or name_u.endswith((".DRL", ".XLN"))):
+                    found_kinds["drill"].append(info.filename)
+    except zipfile.BadZipFile as exc:
+        return {"passed": False, "file_count": 0, "missing_layers": ["corrupt_zip"], "errors": [str(exc)]}
+
+    required = ["top_copper", "top_mask", "outline", "drill"]
+    if expected_layers >= 2:
+        required.extend(["bottom_copper", "bottom_mask"])
+    missing = [k for k in required if not found_kinds[k]]
+    if missing:
+        errors.append(f"Missing required manufacturing layer(s): {', '.join(missing)}")
+
+    return {
+        "passed": (len(errors) == 0),
+        "file_count": file_count,
+        "layer_counts": {k: len(v) for k, v in found_kinds.items()},
+        "missing_layers": missing,
+        "errors": errors,
+    }
 
 
 def evaluate_fab_export_gate(audit_dict: dict[str, Any] | None) -> str:
@@ -477,6 +602,13 @@ def finish_live_pcb(
                     target_path = fab_root / fname
                     target_path.write_bytes(base64.b64decode(raw_b64))
                     report.fab_files[key] = str(target_path).replace("\\", "/")
+
+            if report.fab_files.get("gerber"):
+                report.gerber_release_audit = audit_gerber_release_zip(
+                    report.fab_files["gerber"],
+                    expected_layers=len(pour_layers or [1, 2]),
+                )
+    report.power_thermal_budget = compute_pcb_power_budget()
 
     if out_dir:
         out_root = Path(out_dir)

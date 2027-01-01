@@ -100,7 +100,7 @@ pinsync pcb-audit --live --schematic tmp/stm32_br/synth_ir.json --format markdow
 |---|---|
 | ![STM32可打板级码生图真机实测](./docs/images/live_synth_stm32_boardready.png) | ![RP2040可打板级码生图真机实测](./docs/images/live_synth_rp2040_boardready.png) |
 
-> 同步真机实测 **完整 PCB 闭环**（`STM32可打板智能控制板_PinSync` · `PCB1`）：`pinsync pcb-place --live --apply-live --board-outline --mounting-holes --tidy-silkscreen`（USB-C 自动 `180°` 贴顶边朝外开口 + 晶振与双 22pF 负载电容紧贴 MCU OSC 引脚 + 引脚重心均衡聚类 + HPWL 旋转将信号飞线压降 60% 至 `162.1 mm` + 幂等清理旧安装孔/旧铺铜）→ `pinsync pcb-finish --autoroute --pour-gnd --tidy-silkscreen --export-preview --export-fab`（嘉立创 `ULTRA_FAST` 引擎 12.7s 100% 布通 **277 条走线 + 32 个过孔** + 双层实心 GND 铺铜 + 自动自愈槽孔冲突冗余 GND 线段 → **14 项 PCB DFM 审计 `PASS`：`0 Errors · 0 原生 DRC · 0 未布飞线`**，自动放行并导出真实 JLCPCB `Gerber.zip` / `PickAndPlace.csv` / `BOM.csv`）。
+> 同步真机实测 **完整 1-Click PCB 闭环**（`STM32可打板智能控制板_PinSync` · `PCB1`，全程零手调坐标，总耗时 66s）：`pinsync pcb-place --live --apply-live --board-outline --mounting-holes --tidy-silkscreen`（USB-C 自动 `180°` 贴顶边开口朝外 + `J1 | H1 | J2` 顶边一线齐平 + `J3` 贴底边 + 晶振与双 22pF 负载电容紧贴 MCU OSC 引脚 + 去耦电容竖向紧贴 VDD 焊盘 `0` 去耦警告 + 布局后 **Auto-Fit 自动紧致板框与水平居中至 `60.0×54.0 mm`** + 完整封装包络丝印避让黄框）→ `pinsync pcb-finish --autoroute --clear-routing --pour-gnd --export-preview --export-fab`（嘉立创 `ULTRA_FAST` 引擎 20.0s 100% 布通 + 双层实心 GND 铺铜 + `objs[0]` 槽孔冲突冗余 GND 线段全自动自愈 + 内置 IPC-2221 线宽/过孔/LDO 热核算 + 15 文件 Gerber 发布包自动核验 → **14 项 PCB DFM 审计 `PASS`：`0 Errors · 0 原生 DRC · 0 未布飞线 · 0 去耦警告`**）。
 >
 > ![STM32全流程自动布局布线PCB真机实测](./docs/images/live_pcb_stm32_routed.png)
 
@@ -173,8 +173,8 @@ PinSync-EDA 内置零第三方依赖的 stdio JSON-RPC 2.0 MCP Server（同时�
 | `pinsync_tidy` | 存量原理图原地美化或 `--relayout` 全画布重排（含电气等价证明 + PMARS Refine 自愈） |
 | `pinsync_audit_layout` | 只读 13 项几何与视觉质检门禁（框间距、标题实高、A4 边界、标题栏、标签/属性/电源符号碰撞、器件与文字出框、导线覆盖引脚杆身 `WIRE_PIN_OVERLAP`、电气 DRC 分级校验） |
 | `pinsync_pcb_audit` | 只读 14 项 PCB DFM、布局与 DRC 审计（原生 DRC 树、未布飞线、去耦电容/晶振/晶振负载电容距离、安装孔碰撞、USB-C 接口贴边、丝印压焊盘/出板边、JLCPCB 线宽/过孔/板边安全距、封装重叠及原理图 BOM 核对与分房建议） |
-| `pinsync_pcb_place` | PCB 侧一键引脚重心模块化布局（USB-C 自动贴顶边朝外开口、晶振与负载电容配对紧贴 MCU OSC 脚、HPWL `0°/90°/180°/270°` 最短飞线朝向优化、0 封装重叠、去耦电容分散吸附至 IC 真实 VDD 焊盘、幂等重绘圆角板框与 4× M3 安装孔及丝印避焊盘） |
-| `pinsync_pcb_finish` | PCB 侧一键收尾管线：默认 `ULTRA_FAST` 极速自动布线（宽电源线类 + `ignoreNets`）、双层实心 GND 铺铜（大小写无关幂等清理 + 槽孔冲突冗余 GND 线段自愈）、丝印整理、矢量 SVG 视觉预览、以及带**未布飞线/碰撞安全门禁**的 JLCPCB 打板三件套（`Gerber.zip` + `PickAndPlace.csv` + `BOM.csv`）导出 |
+| `pinsync_pcb_place` | PCB 侧一键引脚重心模块化布局（USB-C 自动贴顶边朝外、顶/侧/底边接插件对齐与竖贴旋转、晶振与负载电容配对紧贴 MCU OSC 脚、去耦电容竖向紧贴 VDD 焊盘、Auto-Fit 自动紧致居中板框、HPWL `0°/90°/180°/270°` 最短飞线优化、幂等 4× M3 安装孔与完整封装包络丝印避黄框） |
+| `pinsync_pcb_finish` | PCB 侧一键收尾管线：默认 `ULTRA_FAST` 极速自动布线（宽电源线类 + `ignoreNets`）、双层实心 GND 铺铜（大小写无关幂等清理 + `objs[0]` 槽孔冲突冗余 GND 线段自动自愈）、IPC-2221 载流与 LDO 热核算、矢量 SVG 视觉预览、以及带**未布飞线/碰撞安全门禁 + Gerber 发布包图层核验**的 JLCPCB 打板三件套导出 |
 
 ---
 

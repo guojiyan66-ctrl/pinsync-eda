@@ -183,22 +183,28 @@ if (Array.isArray(PLAN.mountingHoles) && PLAN.mountingHoles.length > 0) {
   }
 }
 
-// Optional 3: PCB Silkscreen Auto-Deoverlap & Legibility (component-anchored, board-bounded, horizontal)
+// Optional 3: PCB Silkscreen Auto-Deoverlap & Legibility (footprint-body-envelope aware, board-bounded, horizontal)
 let silkscreenMovedCount = 0;
 if (PLAN.tidySilkscreen) {
   const rectHit = (a, b) => !(a.maxX <= b.minX || a.minX >= b.maxX || a.maxY <= b.minY || a.minY >= b.maxY);
   const padBoxes = [];
   const compBoundsById = new Map();
+  const planBodyByDes = new Map();
+  for (const item of (PLAN.placements || [])) {
+    if (item && item.designator && item.bodyEnvelopeMil) {
+      planBodyByDes.set(String(item.designator).trim(), item.bodyEnvelopeMil);
+    }
+  }
 
   // Compute active board bounds (in mil) so silkscreen ALWAYS stays inside board outline (even in standalone tidy mode)
   let boardBounds = null;
   if (PLAN.boardOutline && Number(PLAN.boardOutline.widthMil) > 40 && Number(PLAN.boardOutline.heightMil) > 40) {
     const bo = PLAN.boardOutline;
     boardBounds = {
-      minX: Number(bo.minXMil) + 15,
-      minY: Number(bo.minYMil) + 15,
-      maxX: Number(bo.minXMil) + Number(bo.widthMil) - 15,
-      maxY: Number(bo.maxYMil) - 15,
+      minX: Number(bo.minXMil) + 25,
+      minY: Number(bo.minYMil) + 25,
+      maxX: Number(bo.minXMil) + Number(bo.widthMil) - 25,
+      maxY: Number(bo.maxYMil) - 25,
     };
   } else {
     try {
@@ -216,7 +222,7 @@ if (PLAN.tidySilkscreen) {
         }
       }
       if (Number.isFinite(bMinX) && bMaxX - bMinX > 40 && bMaxY - bMinY > 40) {
-        boardBounds = { minX: bMinX + 15, minY: bMinY + 15, maxX: bMaxX - 15, maxY: bMaxY - 15 };
+        boardBounds = { minX: bMinX + 25, minY: bMinY + 25, maxX: bMaxX - 25, maxY: bMaxY - 25 };
       }
     } catch (e) {}
   }
@@ -226,6 +232,10 @@ if (PLAN.tidySilkscreen) {
   for (const c of (Array.isArray(freshComps) ? freshComps : [freshComps])) {
     if (!c || typeof c.getState_PrimitiveId !== 'function') continue;
     const cid = c.getState_PrimitiveId();
+    const cdes = typeof c.getState_Designator === 'function' ? String(c.getState_Designator() || '').trim() : '';
+    const desU = cdes.toUpperCase();
+    // Footprint silkscreen outlines extend 18-36 mil past bare pad edges (prevents text riding on yellow component boxes)
+    const bodyPad = /^(J|H|P|CN|SW)/.test(desU) ? 36 : (/^(U|Q)/.test(desU) ? 24 : 20);
     let pads = [];
     try {
       pads = (await eda.pcb_PrimitiveComponent.getAllPinsByPrimitiveId(cid)) || [];
@@ -252,8 +262,23 @@ if (PLAN.tidySilkscreen) {
       maxX = Math.max(maxX, px + pw / 2);
       maxY = Math.max(maxY, py + ph / 2);
     }
+    const planEnv = planBodyByDes.get(cdes);
+    if (planEnv && Number.isFinite(Number(planEnv.minX))) {
+      minX = Number.isFinite(minX) ? Math.min(minX - bodyPad, Number(planEnv.minX)) : Number(planEnv.minX);
+      minY = Number.isFinite(minY) ? Math.min(minY - bodyPad, Number(planEnv.minY)) : Number(planEnv.minY);
+      maxX = Number.isFinite(maxX) ? Math.max(maxX + bodyPad, Number(planEnv.maxX)) : Number(planEnv.maxX);
+      maxY = Number.isFinite(maxY) ? Math.max(maxY + bodyPad, Number(planEnv.maxY)) : Number(planEnv.maxY);
+    } else if (Number.isFinite(minX)) {
+      minX -= bodyPad;
+      minY -= bodyPad;
+      maxX += bodyPad;
+      maxY += bodyPad;
+    }
     if (Number.isFinite(minX)) {
-      compBoundsById.set(cid, { minX, minY, maxX, maxY, cx: (minX + maxX) / 2, cy: (minY + maxY) / 2 });
+      const envBox = { minX, minY, maxX, maxY, cx: (minX + maxX) / 2, cy: (minY + maxY) / 2 };
+      compBoundsById.set(cid, envBox);
+      // Add full component silkscreen body box as an obstacle so NO label touches ANY yellow component outline
+      padBoxes.push({ minX, minY, maxX, maxY });
     }
   }
 
@@ -266,7 +291,7 @@ if (PLAN.tidySilkscreen) {
     const padShape = typeof p.getState_Pad === 'function' ? p.getState_Pad() : null;
     const pw = (Array.isArray(padShape) && Number(padShape[1]) > 0) ? Number(padShape[1]) : 60;
     const ph = (Array.isArray(padShape) && Number(padShape[2]) > 0) ? Number(padShape[2]) : pw;
-    padBoxes.push({ minX: px - pw / 2 - 14, minY: py - ph / 2 - 14, maxX: px + pw / 2 + 14, maxY: py + ph / 2 + 14 });
+    padBoxes.push({ minX: px - pw / 2 - 18, minY: py - ph / 2 - 18, maxX: px + pw / 2 + 18, maxY: py + ph / 2 + 18 });
   }
 
   const allAttrs = (await eda.pcb_PrimitiveAttribute.getAll()) || [];
@@ -283,14 +308,14 @@ if (PLAN.tidySilkscreen) {
     const origFont = Number(a.getState_FontSize() || 40);
     const origLw = Number(a.getState_LineWidth() || 6);
     const origRot = Number(a.getState_Rotation ? a.getState_Rotation() : 0);
-    const targetFont = Math.max(40, Math.min(origFont, 50)); // 1.0 - 1.27mm crisp JLCPCB legibility
-    const targetLw = Math.max(6, origLw);                     // >= 0.15mm stroke width
-    const textW = Math.max(targetFont * 0.85, text.length * targetFont * 0.68);
-    const textH = targetFont * 1.15;
+    const targetFont = 36; // 0.91 mm (> 0.80 mm JLCPCB floor, compact & crisp!)
+    const targetLw = Math.max(6, origLw); // >= 0.15 mm stroke width
+    const textW = Math.max(targetFont * 0.9, text.length * targetFont * 0.72);
+    const textH = targetFont * 1.2;
 
     const ax = Number(a.getState_X());
     const ay = Number(a.getState_Y());
-    const makeBox = (cx, cy) => ({ minX: cx - textW / 2, minY: cy - textH / 2, maxX: cx + textW / 2, maxY: cy + textH / 2 });
+    const makeBox = (cx, cy) => ({ minX: cx - textW / 2 - 5, minY: cy - textH / 2 - 5, maxX: cx + textW / 2 + 5, maxY: cy + textH / 2 + 5 });
     const insideBoard = (box) => !boardBounds || (
       box.minX >= boardBounds.minX && box.maxX <= boardBounds.maxX &&
       box.minY >= boardBounds.minY && box.maxY <= boardBounds.maxY
@@ -300,39 +325,39 @@ if (PLAN.tidySilkscreen) {
     const parentId = typeof a.getState_ParentPrimitiveId === 'function' ? a.getState_ParentPrimitiveId() : null;
     const cb = parentId ? compBoundsById.get(parentId) : null;
 
-    // Always re-anchor near parent component (prevents drifted labels like U2 floating under J1 or rotated 90 deg)
+    // Always re-anchor cleanly OUTSIDE parent component's full silkscreen body envelope
     const candidates = [];
     if (cb) {
-      const gapY = textH / 2 + 22;
-      const gapX = textW / 2 + 22;
+      const gapY = textH / 2 + 16;
+      const gapX = textW / 2 + 16;
       candidates.push(
-        [cb.cx, cb.maxY + gapY],
         [cb.cx, cb.minY - gapY],
+        [cb.cx, cb.maxY + gapY],
         [cb.maxX + gapX, cb.cy],
         [cb.minX - gapX, cb.cy],
-        [cb.cx, cb.maxY + gapY + 30],
-        [cb.cx, cb.minY - gapY - 30],
-        [cb.maxX + gapX + 30, cb.cy],
-        [cb.minX - gapX - 30, cb.cy],
-        [cb.maxX + gapX, cb.maxY + gapY],
-        [cb.minX - gapX, cb.maxY + gapY],
-        [cb.maxX + gapX, cb.minY - gapY],
-        [cb.minX - gapX, cb.minY - gapY],
+        [cb.maxX + gapX, cb.maxY + gapY * 0.5],
+        [cb.minX - gapX, cb.maxY + gapY * 0.5],
+        [cb.maxX + gapX, cb.minY - gapY * 0.5],
+        [cb.minX - gapX, cb.minY - gapY * 0.5],
+        [cb.cx, cb.minY - gapY - 28],
+        [cb.cx, cb.maxY + gapY + 28],
+        [cb.maxX + gapX + 28, cb.cy],
+        [cb.minX - gapX - 28, cb.cy],
       );
     }
     const anchorX = cb ? cb.cx : ax;
     const anchorY = cb ? cb.cy : ay;
-    for (const r of [40, 70, 100, 135]) {
-      for (let k = 0; k < 8; k += 1) {
-        const ang = (Math.PI * 2 * k) / 8;
+    for (const r of [45, 75, 110, 145, 185, 230]) {
+      for (let k = 0; k < 16; k += 1) {
+        const ang = (Math.PI * 2 * k) / 16;
         candidates.push([anchorX + Math.cos(ang) * r, anchorY + Math.sin(ang) * r]);
       }
     }
 
     let chosen = null;
     for (const [cx, cy] of candidates) {
-      const sx = Math.round(cx / 10) * 10;
-      const sy = Math.round(cy / 10) * 10;
+      const sx = Math.round(cx / 5) * 5;
+      const sy = Math.round(cy / 5) * 5;
       const box = makeBox(sx, sy);
       if (isClear(box)) {
         chosen = { x: sx, y: sy, box };
@@ -340,7 +365,7 @@ if (PLAN.tidySilkscreen) {
       }
     }
     const curBox = makeBox(ax, ay);
-    const needsResize = origFont < 40 || origLw < 6 || Math.abs(origRot % 360) > 1;
+    const needsResize = Math.abs(origFont - targetFont) > 4 || origLw < 6 || Math.abs(origRot % 360) > 1;
     if (chosen) {
       const movedFar = Math.hypot(chosen.x - ax, chosen.y - ay) > 5;
       if (movedFar || needsResize) {
@@ -378,6 +403,7 @@ try {
   }
 } catch (e) {}
 
+try { await eda.pcb_Document.zoomToBoardOutline(); } catch (e) {}
 await eda.pcb_Document.save();
 return {
   ok: true,

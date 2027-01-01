@@ -257,14 +257,18 @@ if (action === 'pour_gnd') {
   try {
     const drcTree = await eda.pcb_Drc.check(true, false, true);
     const badTrackIds = new Set();
+    const targetTag = `(${netName.toUpperCase()})`;
     const walkDrc = (node) => {
       if (!node) return;
       if (Array.isArray(node)) { node.forEach(walkDrc); return; }
       if (typeof node === 'object') {
-        if (node.errorObjType === 'Slot Region to Track' && node.errData && node.errData.obj1Type === 'Track') {
-          const suffix = String(node.errData.obj1Suffix || '');
-          if (suffix.toUpperCase().includes(`(${netName.toUpperCase()})`)) {
-            badTrackIds.add(String(node.errData.obj1));
+        if (Array.isArray(node.objs) && node.objs.length >= 2) {
+          const o1 = node.obj1 || {};
+          const o2 = node.obj2 || {};
+          if (o1.typeName === 'Track' && String(o1.suffix || '').toUpperCase().includes(targetTag) && o2.typeName === 'Slot Region') {
+            badTrackIds.add(String(node.objs[0]));
+          } else if (o2.typeName === 'Track' && String(o2.suffix || '').toUpperCase().includes(targetTag) && o1.typeName === 'Slot Region') {
+            badTrackIds.add(String(node.objs[1]));
           }
         }
         for (const k of ['list', 'children', 'errors', 'items']) {
@@ -289,6 +293,7 @@ if (action === 'pour_gnd') {
     }
   } catch (e) {}
 
+  try { await eda.pcb_Document.zoomToBoardOutline(); } catch (e) {}
   await eda.pcb_Document.save();
   return {
     ok: true,

@@ -108,6 +108,8 @@ class PcbPlacementItem:
     reason: str = ""
 
     def to_dict(self) -> dict[str, Any]:
+        des_u = self.designator.strip().upper()
+        extra_mm = 0.85 if des_u.startswith(("J", "H", "P", "CN", "SW")) else (0.55 if des_u.startswith(("U", "Q")) else 0.45)
         return {
             "designator": self.designator,
             "room": self.room,
@@ -118,6 +120,14 @@ class PcbPlacementItem:
             "rotation": self.rotation,
             "widthMm": round(self.width_mm, 2),
             "heightMm": round(self.height_mm, 2),
+            "bodyEnvelopeMil": {
+                "minX": _mm_to_mil(self.x_mm - self.width_mm / 2.0 - extra_mm),
+                "maxX": _mm_to_mil(self.x_mm + self.width_mm / 2.0 + extra_mm),
+                "minY": _mm_to_mil(self.y_mm - self.height_mm / 2.0 - extra_mm),
+                "maxY": _mm_to_mil(self.y_mm + self.height_mm / 2.0 + extra_mm),
+                "cx": self.x_mil,
+                "cy": self.y_mil,
+            },
             "reason": self.reason,
         }
 
@@ -906,28 +916,32 @@ def plan_pcb_room_placement(
         if candidates_ic:
             _, ic_d, (ix, iy), pnum, px, py = candidates_ic[0]
             claimed_pwr_pads.add((ic_d, pnum))
-            cw, ch = sizes[cap_d]
+            cw0, ch0 = sizes[cap_d]
             dx, dy = px - ix, py - iy
             if abs(dx) >= abs(dy):
+                # Orient vertically (90 deg) along left/right IC sides so cap hugs the VDD pad tightly (< 2.5 mm!)
+                cap_rot = 90.0 if cw0 > ch0 * 1.15 else 0.0
+                ew, eh = _effective_wh(cap_d, cap_rot)
                 sx = 1.0 if dx >= 0 else -1.0
-                tx = px + sx * (cw / 2.0 + 2.0)
+                tx = px + sx * (ew / 2.0 + 1.1)
                 ty = py
             else:
+                cap_rot = 0.0
+                ew, eh = _effective_wh(cap_d, cap_rot)
                 sy = 1.0 if dy >= 0 else -1.0
                 tx = px
-                ty = py + sy * (ch / 2.0 + 2.0)
+                ty = py + sy * (eh / 2.0 + 1.1)
             place_one(
                 cap_d,
                 "2. MCU Core & Decoupling" if ic_d == primary_mcu else "1. Power & Regulation",
                 tx,
                 ty,
-                0.0,
-                f"Decoupling cap snapped beside {ic_d}.{pnum} power pad (< 5 mm DFM target)",
-                pad_mm=1.0,
+                cap_rot,
+                f"Decoupling cap snapped beside {ic_d}.{pnum} power pad (< 3 mm DFM target)",
+                pad_mm=0.8,
             )
 
-    # 6. Place Remaining External Headers/Connectors along their NEAREST perimeter board edge (never buried in center!)
-    # Pre-compute 2-hop attraction for connectors (e.g. H1 -> D1/Q1 -> R7 -> RELAY_CTRL on U1)
+    # 6. Place Remaining External Headers/Connectors cleanly along their NEAREST perimeter board edge
     net_to_comps: dict[str, set[str]] = {}
     for des, plist in pads_by_comp.items():
         for p in plist:
@@ -963,36 +977,79 @@ def plan_pcb_room_placement(
                 break
         return None
 
+    def _best_edge_header_rot(des: str, tx: float, ty: float, cands: tuple[float, ...]) -> float:
+        comp = comp_map[des]
+        best_r = cands[0]
+        best_cost = float("inf")
+        for r in cands:
+            cost = 0.0
+            for p in pads_by_comp.get(des, []):
+                nu = p.net.strip().upper()
+                if not nu or _is_ground_net(nu) or _is_power_net(nu):
+                    continue
+                targets = placed_pads_by_net.get(nu, [])
+                if not targets:
+                    continue
+                px, py = _rotated_pad_xy(comp, p, tx, ty, r)
+                cost += min(abs(px - qx) + abs(py - qy) for _, qx, qy in targets)
+            if cost < best_cost:
+                best_cost = cost
+                best_r = r
+        return best_r
+
     perimeter_conns = [
         d for d in sorted(comp_map)
         if d not in placed_pos and d.upper().startswith(("J", "H", "P", "CN", "SW"))
     ]
+    top_conn_cursor_x = max((placed_pos[d][0] + sizes[d][0] / 2.0 + 2.0 for d in edge_jacks if d in placed_pos), default=ox + hole_inset + 6.0)
     for idx_conn, d in enumerate(perimeter_conns):
         w, h = sizes[d]
         anchor = _two_hop_anchor(d) or (ox + bw * (0.3 + 0.4 * (idx_conn % 2)), oy + edge_margin_mm + 5.0)
         ax, ay = anchor
-        # Candidate perimeter slots on Bottom, Right, Top-Right, Left edges (clear of corner mounting holes!)
         clear_x0 = ox + hole_inset + 4.8 + w / 2.0
         clear_x1 = ox + bw - hole_inset - 4.8 - w / 2.0
-        clear_y0 = oy + hole_inset + 4.8 + h / 2.0
-        clear_y1 = oy + bh - hole_inset - 4.8 - h / 2.0
+        # For elongated 1xN headers on LEFT/RIGHT edges, orient vertically (90/270 deg) so they hug the edge cleanly
+        elongated = w > h * 1.55
+        vw, vh = (h, w) if elongated else (w, h)
+        clear_y0 = oy + hole_inset + 4.8 + vh / 2.0
+        clear_y1 = oy + bh - hole_inset - 4.8 - vh / 2.0
+        top_tx = max(top_conn_cursor_x + w / 2.0, min(clear_x1, ax))
         edge_candidates = [
-            ("TOP", max(ox + bw * 0.52, min(clear_x1, ax)), oy + bh - edge_margin_mm - h / 2.0 - 0.5),
-            ("RIGHT", ox + bw - edge_margin_mm - w / 2.0 - 0.5, max(clear_y0, min(clear_y1, ay))),
+            ("TOP", min(clear_x1, top_tx), oy + bh - edge_margin_mm - h / 2.0 - 0.5),
+            ("RIGHT", ox + bw - edge_margin_mm - vw / 2.0 - 0.5, max(clear_y0, min(clear_y1, ay))),
             ("BOTTOM", max(clear_x0, min(clear_x1, ax)), oy + edge_margin_mm + h / 2.0 + 0.5),
-            ("LEFT", ox + edge_margin_mm + w / 2.0 + 0.5, max(clear_y0, min(clear_y1, ay))),
+            ("LEFT", ox + edge_margin_mm + vw / 2.0 + 0.5, max(clear_y0, min(clear_y1, ay))),
         ]
-        # Pick the edge closest to the connector's 1-hop/2-hop signal anchor
         edge_name, tx, ty = min(edge_candidates, key=lambda ec: math.hypot(ec[1] - ax, ec[2] - ay))
+        if edge_name in ("LEFT", "RIGHT") and elongated:
+            conn_rot = _best_edge_header_rot(d, tx, ty, (270.0, 90.0))
+            lock_conn = True
+        else:
+            conn_rot = _best_edge_header_rot(d, tx, ty, (180.0, 0.0))
+            lock_conn = False
+        # Constrain TOP-edge headers into the top perimeter strip so J1 | J2 | H1 align cleanly in one row
+        conn_bounds = safe_bounds
+        if edge_name == "TOP":
+            conn_bounds = (
+                ox + hole_inset + 4.5,
+                oy + bh - edge_margin_mm - max(h, 6.0) - 4.0,
+                ox + bw - hole_inset - 4.5,
+                oy + bh - edge_margin_mm + 0.5,
+            )
         place_one(
             d,
             "4. Connectors & Debug",
             tx,
             ty,
-            0.0,
-            f"Perimeter connector snapped to {edge_name} board edge nearest its signal pins",
-            pad_mm=1.6,
+            conn_rot,
+            f"Perimeter connector aligned to {edge_name} board edge (rot {conn_rot:.0f}°)",
+            pad_mm=1.4,
+            custom_bounds=conn_bounds if edge_name == "TOP" else safe_bounds,
+            lock_rot=lock_conn,
         )
+        if edge_name == "TOP" and d in placed_pos:
+            ew_c, _ = _effective_wh(d, conn_rot)
+            top_conn_cursor_x = max(top_conn_cursor_x, placed_pos[d][0] + ew_c / 2.0 + 2.0)
 
     # 7. Iterative Pin-Barycenter Placement for ALL Remaining Peripherals, Sensors, Drivers & Passives
     # Components with the most anchored signal connections place first so chains (MCU -> R7 -> Q1 -> D1 -> H1) stay tight!
@@ -1048,6 +1105,100 @@ def plan_pcb_room_placement(
             locked_des=locked_rotation_des,
         )
     hpwl_pct = ((before_hpwl - after_hpwl) / before_hpwl * 100.0) if before_hpwl > 0.0 else 0.0
+
+    # 8. Post-Placement Compact Auto-Fit & Horizontal Centering (inspired by `outline-fit` + `studio-edul` area budget)
+    # Eliminates asymmetric empty margins when drawing a fresh board outline without user-forced width/height!
+    if draw_board_outline and board_width_mm is None and board_height_mm is None and placements:
+        edge_jack_set = set(edge_jacks)
+        non_jack = [p for p in placements if p.designator not in edge_jack_set] or placements
+        c_min_x = min(p.x_mm - p.width_mm / 2.0 for p in placements)
+        c_max_x = max(p.x_mm + p.width_mm / 2.0 for p in placements)
+        c_min_y = min(p.y_mm - p.height_mm / 2.0 for p in placements)
+        c_max_y = max(p.y_mm + p.height_mm / 2.0 for p in non_jack)
+        span_x = c_max_x - c_min_x
+        span_y = c_max_y - c_min_y
+        pad_side = max(edge_margin_mm + 1.5, 4.5)
+        pad_bot = max(edge_margin_mm + 1.5, 4.5)
+        pad_top = max(edge_margin_mm + 1.5, 4.0)
+
+        fit_w = max(48.0, math.ceil((span_x + pad_side * 2.0) / 2.0) * 2.0)
+        fit_h = max(44.0, math.ceil((span_y + pad_bot + pad_top) / 2.0) * 2.0)
+        # Keep top-edge flush USB-C jacks comfortably flush with fit_h
+        if edge_jacks:
+            jack_max_y = max(p.y_mm + p.height_mm / 2.0 - 0.6 for p in placements if p.designator in edge_jack_set)
+            fit_h = max(fit_h, math.ceil((jack_max_y - c_min_y + pad_bot) / 2.0) * 2.0)
+
+        # Iteratively verify 4 corner M3 mounting holes have zero collision with shifted footprints
+        for _ in range(12):
+            dx = _snap_mm((fit_w - span_x) / 2.0 - c_min_x, 0.5)
+            # Align top edge so flush USB-C jack stays flush at y = fit_h!
+            if edge_jacks:
+                jack_top = max(p.y_mm + p.height_mm / 2.0 - 0.6 for p in placements if p.designator in edge_jack_set)
+                dy = _snap_mm(fit_h - jack_top, 0.5)
+            else:
+                dy = _snap_mm((fit_h - span_y) / 2.0 - c_min_y, 0.5)
+            if not mounting_holes:
+                break
+            cand_holes = [
+                (hole_inset, hole_inset),
+                (fit_w - hole_inset, hole_inset),
+                (hole_inset, fit_h - hole_inset),
+                (fit_w - hole_inset, fit_h - hole_inset),
+            ]
+            hit_x = False
+            hit_y = False
+            for hx, hy in cand_holes:
+                hbox = (hx - 3.7, hy - 3.7, hx + 3.7, hy + 3.7)
+                for p in placements:
+                    pbox = (
+                        p.x_mm + dx - p.width_mm / 2.0,
+                        p.y_mm + dy - p.height_mm / 2.0,
+                        p.x_mm + dx + p.width_mm / 2.0,
+                        p.y_mm + dy + p.height_mm / 2.0,
+                    )
+                    if _boxes_overlap(hbox, pbox, pad_mm=0.4):
+                        if abs((p.x_mm + dx) - hx) >= abs((p.y_mm + dy) - hy):
+                            hit_x = True
+                        else:
+                            hit_y = True
+            if not hit_x and not hit_y:
+                break
+            if hit_x:
+                fit_w += 2.0
+            if hit_y:
+                fit_h += 2.0
+
+        # Apply clean auto-fit shift whenever total board area is more compact or balanced
+        if fit_w * fit_h <= bw * bh * 1.02:
+            bw, bh = fit_w, fit_h
+            ox, oy = 0.0, 0.0
+            for p in placements:
+                p.x_mm = round(p.x_mm + dx, 2)
+                p.y_mm = round(p.y_mm + dy, 2)
+                p.x_mil = _mm_to_mil(p.x_mm)
+                p.y_mil = _mm_to_mil(p.y_mm)
+            if mounting_holes:
+                hole_specs = []
+                for idx_h, (hx, hy) in enumerate(
+                    [
+                        (ox + hole_inset, oy + hole_inset),
+                        (ox + bw - hole_inset, oy + hole_inset),
+                        (ox + hole_inset, oy + bh - hole_inset),
+                        (ox + bw - hole_inset, oy + bh - hole_inset),
+                    ],
+                    start=1,
+                ):
+                    hole_specs.append(
+                        {
+                            "name": f"MH{idx_h}",
+                            "xMm": round(hx, 2),
+                            "yMm": round(hy, 2),
+                            "xMil": _mm_to_mil(hx),
+                            "yMil": _mm_to_mil(hy),
+                            "drillMil": _mm_to_mil(3.2),
+                            "padMil": _mm_to_mil(5.8),
+                        }
+                    )
 
     return PcbPlacementReport(
         project_name=snapshot.project_name,

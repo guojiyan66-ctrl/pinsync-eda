@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+import zipfile
 
 from pinsync_eda.cli import build_parser
 from pinsync_eda.ir import ComponentIR, HardwareIR, NetIR, PinRef
@@ -21,7 +22,9 @@ from pinsync_eda.pcb_audit import (
 )
 from pinsync_eda.pcb_finish import (
     PcbFinishReport,
+    audit_gerber_release_zip,
     build_gnd_pour_rect_mil,
+    compute_pcb_power_budget,
     evaluate_fab_export_gate,
     generate_pcb_finish_script,
 )
@@ -390,10 +393,56 @@ class TestPcbRoomPrePlacer(unittest.TestCase):
         dist_c7_y1 = ((by_des["C7"].x_mm - by_des["Y1"].x_mm) ** 2 + (by_des["C7"].y_mm - by_des["Y1"].y_mm) ** 2) ** 0.5
         self.assertLessEqual(dist_c6_y1, 7.5)
         self.assertLessEqual(dist_c7_y1, 7.5)
-        # JS must clean up old MH* holes and case-insensitive PINSYNC_ pours
+        # JS must clean up old MH* holes, case-insensitive PINSYNC_ pours, and emit bodyEnvelopeMil
         js = generate_pcb_place_script(plan)
         self.assertIn("staleHoleIds", js)
         self.assertIn("toUpperCase().startsWith('PINSYNC_')", js)
+        self.assertIn("bodyEnvelopeMil", js)
+
+    def test_power_budget_gerber_release_audit_and_auto_fit_compact_outline(self) -> None:
+        pb = compute_pcb_power_budget(rail_current_a=0.5, ldo_vin_v=5.0, ldo_vout_v=3.3, ldo_current_a=0.2)
+        self.assertTrue(pb["thermal_pass"])
+        self.assertGreater(pb["via_03mm_rating_a"], 0.5)
+        self.assertLess(pb["trace_500ma_min_mm"], 0.25)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            good_zip = Path(tmpdir) / "good_gerber.zip"
+            with zipfile.ZipFile(good_zip, "w") as zf:
+                for fn in (
+                    "Gerber_TopLayer.GTL",
+                    "Gerber_BottomLayer.GBL",
+                    "Gerber_TopSolderMaskLayer.GTS",
+                    "Gerber_BottomSolderMaskLayer.GBS",
+                    "Gerber_TopSilkscreenLayer.GTO",
+                    "Gerber_BoardOutlineLayer.GKO",
+                    "Drill_PTH_Through.DRL",
+                ):
+                    zf.writestr(fn, "G04 test*\nM02*\n")
+            ga = audit_gerber_release_zip(good_zip, expected_layers=2)
+            self.assertTrue(ga["passed"], msg=ga)
+            self.assertEqual(ga["missing_layers"], [])
+
+            bad_zip = Path(tmpdir) / "missing_drill.zip"
+            with zipfile.ZipFile(bad_zip, "w") as zf:
+                zf.writestr("Gerber_TopLayer.GTL", "G04*\n")
+            ga_bad = audit_gerber_release_zip(bad_zip, expected_layers=2)
+            self.assertFalse(ga_bad["passed"])
+            self.assertIn("drill", ga_bad["missing_layers"])
+
+        # Auto-fit outline shrinks oversized board tightly around placed parts with 0 hole collisions
+        snap = _stacked_pcb_snapshot()
+        plan = plan_pcb_room_placement(snap, draw_board_outline=True, mounting_holes=True, tidy_silkscreen=True)
+        self.assertLessEqual(plan.board_size_mm[0], 60.0)
+        self.assertEqual(len(plan.mounting_holes), 4)
+        for h in plan.mounting_holes:
+            for p in plan.placements:
+                dist = ((p.x_mm - h["xMm"]) ** 2 + (p.y_mm - h["yMm"]) ** 2) ** 0.5
+                self.assertGreater(dist, 3.5, msg=f"{p.designator} collides with auto-fit hole {h['name']}")
+
+        # Verify objs[0] DRC slot auto-heal logic in pcb_finish.js
+        fin_js = generate_pcb_finish_script({"action": "pour_gnd", "pcbName": "PCB1", "pourNet": "GND", "layers": [1, 2]})
+        self.assertIn("node.objs[0]", fin_js)
+        self.assertIn("zoomToBoardOutline", fin_js)
 
 
 if __name__ == "__main__":
