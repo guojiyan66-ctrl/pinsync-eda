@@ -5,7 +5,7 @@
 > 参赛话题：`#嘉立创EDA AI生态热身赛`  
 > 参赛赛道：AI Agent 赛道（对应官方选题 #11：嵌入式开发 AI 助手）  
 > 目标版本：嘉立创 EDA 专业版（JLCEDA Pro）v4.1.118+（已全链路实测 v4.1.148）  
-> 回归测试：**74/74 单元测试通过**（含全量 12 个 JLCEDA JS 模板 `node --check` 语法与 Stage-1→Stage-2 严序门禁 + 13 项原理图几何门禁 + 10 项 PCB DFM 审计与自动分房预布局测试） · **零第三方必需依赖** · **原生 stdio MCP Server（13 个工具）** · **5 大厂商模型 5/5 实测通过**
+> 回归测试：**76/76 单元测试通过**（含全量 13 个 JLCEDA JS 模板 `node --check` 语法与 Stage-1→Stage-2 严序门禁 + 13 项原理图几何门禁 + 10 项 PCB DFM 审计、HPWL 旋转预布局与 GND 覆铜/生产包闭环测试） · **零第三方必需依赖** · **原生 stdio MCP Server（14 个工具）** · **5 大厂商模型 5/5 实测通过**
 
 ---
 
@@ -171,7 +171,8 @@ PinSync-EDA 内置零第三方依赖的 stdio JSON-RPC 2.0 MCP Server（同时�
 | `pinsync_tidy` | 存量原理图原地美化或 `--relayout` 全画布重排（含电气等价证明 + PMARS Refine 自愈） |
 | `pinsync_audit_layout` | 只读 13 项几何与视觉质检门禁（框间距、标题实高、A4 边界、标题栏、标签/属性/电源符号碰撞、器件与文字出框、导线覆盖引脚杆身 `WIRE_PIN_OVERLAP`、电气 DRC 分级校验） |
 | `pinsync_pcb_audit` | 只读 10 项 PCB DFM、布局与 DRC 审计（原生 DRC 树、飞线、去耦电容/晶振距离、丝印压焊盘、JLCPCB 线宽/过孔/板边安全距、封装重叠及原理图 BOM 核对与分房建议） |
-| `pinsync_pcb_place` | PCB 侧一键网络感知模块化自动分房预布局（0 封装重叠、去耦电容自动吸附至 IC 真实 VDD 焊盘旁 `<5mm`、晶振贴近 MCU `<12mm`，支持离线出脚本或 `--apply-live` 真机执行并前后对比 `pcb-audit`） |
+| `pinsync_pcb_place` | PCB 侧一键网络感知模块化预布局（HPWL `0°/90°/180°/270°` 飞线最短朝向优化、0 封装重叠、去耦电容吸附至 IC 真实 VDD 焊盘 `<5mm`、晶振贴近 MCU `<12mm`，支持 `--board-outline` 圆角板框、`--mounting-holes` 4× M3 定位孔与 `--tidy-silkscreen` 丝印避焊盘） |
+| `pinsync_pcb_finish` | PCB 侧一键收尾管线：非阻塞异步自动布线（`startAutoRouting` + `getAutoJobStatus`）、双层实心 GND 覆铜（板边内缩 `>=0.4mm` 自动重建）、丝印避碰、以及 JLCPCB 打板三件套（`Gerber.zip` + `PickAndPlace.csv` + `BOM.csv`）一键导出与终审 |
 
 ---
 
@@ -267,10 +268,16 @@ pinsync audit-layout --project PinSync_Relayout_Demo --format markdown
 # 8b. PCB 侧 10 项 DFM/布局/丝印/板边/DRC 审计（支持在线 --live 或离线 .eprj3/.epcb2/.json + --schematic BOM 核对与分房）
 pinsync pcb-audit --live --project MyBoard --schematic tmp/ir.json --format markdown
 
-# 9. 启动原生零依赖 stdio MCP Server
+# 8c. PCB 模块化自动预布局（HPWL 朝向优化 + 圆角板框 + 4x M3 定位孔 + 丝印避焊盘）
+pinsync pcb-place --live --apply-live --import-changes --board-outline --mounting-holes --tidy-silkscreen --project MyBoard --out tmp/pcb_place
+
+# 8d. PCB 一键收尾（双层 GND 覆铜 + 可选 --autoroute 异步自动布线 + 导出 JLCPCB Gerber/BOM/CPL 生产包）
+pinsync pcb-finish --pour-gnd --export-fab --project MyBoard --out tmp/pcb_finish
+
+# 9. 启动原生零依赖 stdio MCP Server（14 个原生工具）
 pinsync mcp
 
-# 10. 运行单元测试（68/68，含全模板 Node 语法校验与 PCB DFM 审计）与多厂商大模型统一评测矩阵（输出 benchmarks/RESULTS.md）
+# 10. 运行单元测试（76/76，含全模板 Node 语法校验与 PCB 预布局/收尾测试）与多厂商大模型统一评测矩阵（输出 benchmarks/RESULTS.md）
 python -m unittest discover -s tests -v
 python benchmarks/run_matrix.py --deterministic --verify-compile
 ```
@@ -281,14 +288,14 @@ python benchmarks/run_matrix.py --deterministic --verify-compile
 
 ```text
 pinsync-eda/
-├── src/pinsync_eda/       # 核心引擎：双通道提取(.esch2 几何求解)、5-MCU/AF/电压域体检、预处理器级固件 Diff、改版语义 Diff(sch-diff)、BSP、AI ECO、可打板/插接底板双模式码生图、重排、13 项原理图几何门禁+Refine、10 项 PCB DFM 审计(pcb-audit) + PCB 自动分房预布局(pcb-place)、13 工具 MCP Server 与 importlib.resources JS 模板引擎（js_loader.py）
-│   └── js_templates/      # 10 个独立 JLCEDA Pro Source API JS 模板（含 @include 复用片段与 PCB 探针，零 Python f-string 转义，wheel 打包安全）
+├── src/pinsync_eda/       # 核心引擎：双通道提取(.esch2 几何求解)、5-MCU/AF/电压域体检、预处理器级固件 Diff、改版语义 Diff(sch-diff)、BSP、AI ECO、可打板/插接底板双模式码生图、重排、13 项原理图几何门禁+Refine、10 项 PCB DFM 审计(pcb-audit) + PCB 预布局(pcb-place) + PCB 覆铜/自动布线/打板包(pcb-finish)、14 工具 MCP Server 与 importlib.resources JS 模板引擎（js_loader.py）
+│   └── js_templates/      # 13 个独立 JLCEDA Pro Source/PCB API JS 模板（含 @include 复用片段，零 Python f-string 转义，wheel 打包安全）
 ├── rules/                 # 声明式 5-MCU 规则库、立创/JLCPCB 基础件库（lcsc_parts.yaml）、防遮挡绘图规范（drafting_standards.yaml）与 PCB DFM 规范（pcb_dfm_standards.yaml）
 ├── skills/pinsync-eda/    # 通用 Agent Skill（SKILL.md，适配 Antigravity / Claude Code / Codex / Trae）
 ├── examples/              # 8 个可运行案例（含 555 呼吸灯、正常/错配/陷阱/跨芯片/残缺工程、ESP32 气象站与 STM32 控制器）
 ├── benchmarks/            # 多模型统一评测脚本与 5 大厂商实测日志/报告（benchmarks/RESULTS.md）
 ├── docs/images/           # JLCEDA Pro v4.1.148 真机实测导出高清成果图
-├── tests/                 # 73 项单元测试与回归测试（含全量 12 模板 node --check 与双阶段严序门禁、AF/电压域 ERC、预处理器解析、sch-diff、可打板与插接底板合成、13 项原理图几何门禁/Refine、10 项 PCB DFM 审计与 PCB 自动分房预布局）
+├── tests/                 # 76 项单元测试与回归测试（含全量 13 模板 node --check 与双阶段严序门禁、AF/电压域 ERC、预处理器解析、sch-diff、可打板与插接底板合成、13 项原理图几何门禁/Refine、10 项 PCB DFM 审计与 PCB 预布局/覆铜/生产包）
 ├── ACCEPTANCE.md          # 立项目标验收表与验证命令
 └── README.md
 ```

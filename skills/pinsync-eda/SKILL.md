@@ -107,11 +107,14 @@ pinsync audit-layout --project <project-name> --format markdown
 ```
 Both `synth-sch --apply-live` and `tidy` automatically enforce the 13-rule electrical + geometry quality gate and run up to 2 **PMARS Refine** auto-heal passes (dynamically tightening margins/gaps and re-verifying) before reporting `converged: true`.
 
-### Step 8: PCB-Side Modular Pre-Placement & 10-Rule DFM Audit (`pinsync pcb-place` / `pinsync pcb-audit`)
-After updating PCB from schematic, automatically organize stacked footprints into zero-overlap functional rooms (snapping decoupling caps beside parent IC VDD pads `<5mm` and crystals tightly adjacent to MCU `<12mm`), then run the JLCPCB-calibrated 10-rule DFM audit:
+### Step 8: PCB-Side Modular Pre-Placement, Finishing & 10-Rule DFM Audit (`pinsync pcb-place` / `pinsync pcb-finish` / `pinsync pcb-audit`)
+After updating PCB from schematic, automatically organize stacked footprints into zero-overlap functional rooms with HPWL (`0°/90°/180°/270°`) orientation optimization, rounded Board Outline, 4× M3 mounting holes, and silkscreen de-overlap; then pour dual-layer GND planes, run non-blocking autorouting, export JLCPCB Gerber/BOM/CPL fab files, and verify via 10-rule DFM audit:
 ```bash
-# Live JLCEDA Pro PCB room pre-placement (optional --import-changes) + automatic before/after pcb-audit:
-pinsync pcb-place --live --apply-live --import-changes --project <project-name> --out tmp/pcb_place_out
+# Live PCB pre-placement + HPWL orientation + rounded board outline + 4x M3 holes + silkscreen tidy:
+pinsync pcb-place --live --apply-live --import-changes --board-outline --mounting-holes --tidy-silkscreen --project <project-name> --out tmp/pcb_place_out
+
+# Live PCB finishing: dual-layer solid GND pour (inset >=0.4mm), optional --autoroute, and JLCPCB Gerber/BOM/CPL fab pack:
+pinsync pcb-finish --pour-gnd --export-fab --project <project-name> --out tmp/pcb_finish_out
 
 # Live JLCEDA Pro PCB audit + schematic BOM parity & room suggestions:
 pinsync pcb-audit --live --project <project-name> --schematic tmp/ir.json --format markdown
@@ -122,7 +125,7 @@ pinsync pcb-audit --source <path/to/project.eprj3> --format markdown
 Audits native JLCEDA `pcb_Drc.check` grouped tree, unrouted ratlines, decoupling cap distance to IC VDD pads (`<= 5mm` warn / `12mm` error), crystal proximity (`<= 12mm`), silkscreen-to-pad clearance (`>= 0.15mm`) & legibility (`>= 0.80mm / 0.15mm`), JLCPCB trace/power width (`0.127mm / 0.30mm`), via drill/annular ring (`0.30mm / 0.13mm`), board-edge copper clearance (`>= 0.30mm`), and same-layer courtyard overlaps.
 
 ### Step 9: Native Zero-Dependency Stdio MCP Server (`pinsync mcp`)
-Expose all 13 PinSync-EDA tools (`pinsync_doctor`, `pinsync_extract`, `pinsync_lint`, `pinsync_diff`, `pinsync_sch_diff`, `pinsync_gen_bsp`, `pinsync_agent_fix`, `pinsync_synth_sch`, `pinsync_search_part`, `pinsync_tidy`, `pinsync_audit_layout`, `pinsync_pcb_audit`, `pinsync_pcb_place`) directly to any MCP-compatible host (Antigravity, Claude Code, Codex, Cursor, Trae) via:
+Expose all 14 PinSync-EDA tools (`pinsync_doctor`, `pinsync_extract`, `pinsync_lint`, `pinsync_diff`, `pinsync_sch_diff`, `pinsync_gen_bsp`, `pinsync_agent_fix`, `pinsync_synth_sch`, `pinsync_search_part`, `pinsync_tidy`, `pinsync_audit_layout`, `pinsync_pcb_audit`, `pinsync_pcb_place`, `pinsync_pcb_finish`) directly to any MCP-compatible host (Antigravity, Claude Code, Codex, Cursor, Trae) via:
 ```bash
 pinsync mcp
 ```

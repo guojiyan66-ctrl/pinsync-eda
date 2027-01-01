@@ -26,6 +26,7 @@ from pinsync_eda.linter import lint_hardware_ir
 from pinsync_eda.llm_client import ProviderConfig
 from pinsync_eda.mcp_server import serve_stdio
 from pinsync_eda.pcb_audit import audit_live_pcb, audit_pcb_snapshot, load_pcb_snapshot
+from pinsync_eda.pcb_finish import finish_live_pcb
 from pinsync_eda.pcb_place import place_pcb_components
 from pinsync_eda.rules_loader import search_lcsc_catalog
 from pinsync_eda.sch_diff import diff_schematics
@@ -428,6 +429,40 @@ def cmd_pcb_place(args: argparse.Namespace) -> int:
         schematic_ir=sch_ir,
         board_width_mm=args.board_width,
         board_height_mm=args.board_height,
+        optimize_orientation=not args.no_optimize_orientation,
+        draw_board_outline=args.board_outline,
+        corner_radius_mm=args.corner_radius,
+        mounting_holes=args.mounting_holes,
+        tidy_silkscreen=args.tidy_silkscreen,
+        out_dir=args.out,
+    )
+    rendered = (
+        report.to_markdown()
+        if args.format == "markdown"
+        else json.dumps(report.to_dict(), ensure_ascii=False, indent=2) + "\n"
+    )
+    print(rendered, end="")
+    return 0
+
+
+def cmd_pcb_finish(args: argparse.Namespace) -> int:
+    sch_ir = _load_ir_from_args(args.schematic, False, None, None) if args.schematic else None
+    pour_layers = [int(x.strip()) for x in args.pour_layers.split(",") if x.strip()] if args.pour_layers else None
+    report = finish_live_pcb(
+        session_id=args.session,
+        project_hint=args.project,
+        pcb_name=args.pcb,
+        schematic_ir=sch_ir,
+        autoroute=args.autoroute,
+        autoroute_mode=args.autoroute_mode,
+        clear_routing=args.clear_routing,
+        autoroute_timeout_s=args.autoroute_timeout,
+        pour_gnd=args.pour_gnd,
+        pour_net=args.pour_net,
+        pour_layers=pour_layers,
+        edge_inset_mm=args.edge_inset,
+        tidy_silkscreen=args.tidy_silkscreen,
+        export_fab=args.export_fab,
         out_dir=args.out,
     )
     rendered = (
@@ -609,9 +644,36 @@ def build_parser() -> argparse.ArgumentParser:
     pp.add_argument("--schematic", help="Optional schematic (.eprj3/.net/IR .json) for net-aware room grouping")
     pp.add_argument("--board-width", type=float, help="Optional target board width in mm (auto-sized if omitted)")
     pp.add_argument("--board-height", type=float, help="Optional target board height in mm (auto-sized if omitted)")
+    pp.add_argument("--no-optimize-orientation", action="store_true", help="Disable HPWL 0/90/180/270-deg rotation optimization")
+    pp.add_argument("--board-outline", action="store_true", help="Draw a clean rounded rectangular BOARD_OUTLINE around placed footprints")
+    pp.add_argument("--corner-radius", type=float, default=2.0, help="Board outline corner radius in mm (default 2.0)")
+    pp.add_argument("--mounting-holes", action="store_true", help="Reserve corners and place 4x M3 non-plated mounting holes (3.2mm drill)")
+    pp.add_argument("--tidy-silkscreen", action="store_true", help="Auto-deoverlap PCB silkscreen Designators off pads and enforce >=1.0mm legibility")
     pp.add_argument("--out", "-o", help="Optional directory to save pcb_place.js and pcb_place_report.json")
     pp.add_argument("--format", choices=("json", "markdown"), default="markdown")
     pp.set_defaults(func=cmd_pcb_place)
+
+    pf = sub.add_parser(
+        "pcb-finish",
+        help="Live PCB finishing pipeline: non-blocking autoroute, dual-layer GND copper pour, silkscreen de-overlap & JLCPCB Gerber/BOM/CPL export",
+    )
+    pf.add_argument("--session", help="Explicit live JLCEDA Pro sessionId")
+    pf.add_argument("--project", help="Target JLCEDA Pro window title/path substring")
+    pf.add_argument("--pcb", help="Optional PCB document name substring")
+    pf.add_argument("--schematic", help="Optional schematic (.eprj3/.net/IR .json) for post-finish BOM parity audit")
+    pf.add_argument("--autoroute", action="store_true", help="Run JLCEDA Pro non-blocking startAutoRouting job and poll until completion")
+    pf.add_argument("--autoroute-mode", choices=("completion", "faster", "ultra_fast"), default="completion")
+    pf.add_argument("--clear-routing", action="store_true", help="Clear existing routing tracks before --autoroute")
+    pf.add_argument("--autoroute-timeout", type=int, default=120, help="Autoroute polling timeout in seconds (default 120)")
+    pf.add_argument("--pour-gnd", action="store_true", help="Create solid GND copper pours on TOP/BOTTOM inset >=0.4mm from board edge and rebuild")
+    pf.add_argument("--pour-net", default="GND", help="Target copper pour net name (default GND)")
+    pf.add_argument("--pour-layers", default="1,2", help="Comma-separated copper layer IDs (default 1,2 = TOP,BOTTOM)")
+    pf.add_argument("--edge-inset", type=float, default=0.4, help="Copper pour edge inset in mm (default 0.40mm > JLCPCB 0.30mm min)")
+    pf.add_argument("--tidy-silkscreen", action="store_true", help="Run standalone PCB silkscreen de-overlap & >=1.0mm legibility pass")
+    pf.add_argument("--export-fab", action="store_true", help="Export JLCPCB fabrication pack (Gerber.zip + PickAndPlace.csv + BOM.csv) to --out/fab/")
+    pf.add_argument("--out", "-o", help="Output directory for fab pack and pcb_finish_report.json")
+    pf.add_argument("--format", choices=("json", "markdown"), default="markdown")
+    pf.set_defaults(func=cmd_pcb_finish)
 
     mcp = sub.add_parser("mcp", help="Run PinSync-EDA as a native stdio MCP (Model Context Protocol) server")
     mcp.set_defaults(func=cmd_mcp)

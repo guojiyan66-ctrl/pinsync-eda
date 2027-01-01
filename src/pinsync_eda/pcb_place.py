@@ -132,6 +132,17 @@ class PcbPlacementReport:
     room_count: int
     rooms: list[dict[str, Any]] = field(default_factory=list)
     placements: list[PcbPlacementItem] = field(default_factory=list)
+    before_hpwl_mm: float = 0.0
+    after_hpwl_mm: float = 0.0
+    hpwl_reduction_pct: float = 0.0
+    rotated_count: int = 0
+    draw_board_outline: bool = False
+    corner_radius_mm: float = 2.0
+    mounting_holes: list[dict[str, float]] = field(default_factory=list)
+    tidy_silkscreen: bool = False
+    silkscreen_moved_count: int = 0
+    outline_drawn: bool = False
+    mounting_holes_created: int = 0
     script_path: str = ""
     applied_live: bool = False
     moved_count: int = 0
@@ -148,6 +159,17 @@ class PcbPlacementReport:
             "room_count": self.room_count,
             "rooms": self.rooms,
             "placements": [p.to_dict() for p in self.placements],
+            "before_hpwl_mm": round(self.before_hpwl_mm, 2),
+            "after_hpwl_mm": round(self.after_hpwl_mm, 2),
+            "hpwl_reduction_pct": round(self.hpwl_reduction_pct, 1),
+            "rotated_count": self.rotated_count,
+            "draw_board_outline": self.draw_board_outline,
+            "corner_radius_mm": round(self.corner_radius_mm, 2),
+            "mounting_holes": self.mounting_holes,
+            "tidy_silkscreen": self.tidy_silkscreen,
+            "silkscreen_moved_count": self.silkscreen_moved_count,
+            "outline_drawn": self.outline_drawn,
+            "mounting_holes_created": self.mounting_holes_created,
             "script_path": self.script_path,
             "applied_live": self.applied_live,
             "moved_count": self.moved_count,
@@ -160,10 +182,18 @@ class PcbPlacementReport:
             f"## PinSync-EDA PCB Modular Room Pre-Placement — `{self.project_name}` ({self.pcb_name})",
             (
                 f"- **Board Box**: `{self.board_size_mm[0]:.1f} x {self.board_size_mm[1]:.1f} mm` "
-                f"(Origin: `{self.board_origin_mm[0]:.1f}, {self.board_origin_mm[1]:.1f} mm`)"
+                f"(Origin: `{self.board_origin_mm[0]:.1f}, {self.board_origin_mm[1]:.1f} mm`"
+                f"{f', R={self.corner_radius_mm:.1f}mm outline' if self.draw_board_outline else ''}"
+                f"{f', {len(self.mounting_holes)}x M3 holes' if self.mounting_holes else ''})"
             ),
-            f"- **Components Planned**: {self.placed_count} across {self.room_count} room(s) | **Live Applied**: {self.applied_live}",
+            (
+                f"- **Components Planned**: {self.placed_count} across {self.room_count} room(s) | "
+                f"**HPWL**: `{self.before_hpwl_mm:.1f} -> {self.after_hpwl_mm:.1f} mm` (`-{self.hpwl_reduction_pct:.1f}%`, {self.rotated_count} rotated) | "
+                f"**Live Applied**: {self.applied_live}"
+            ),
         ]
+        if self.tidy_silkscreen:
+            lines.append(f"- **Silkscreen Auto-Deoverlap**: enabled (`{self.silkscreen_moved_count}` moved/resized live)")
         if self.before_audit and self.after_audit:
             lines.append(
                 f"- **PCB Audit Before -> After**: Errors `{self.before_audit.get('error_count')}` -> `{self.after_audit.get('error_count')}` | "
@@ -172,32 +202,43 @@ class PcbPlacementReport:
         if self.script_path:
             lines.append(f"- **Builder Script**: `{self.script_path}`")
         lines.append("")
-        lines.append("| Designator | Room | X (mm) | Y (mm) | Footprint (mm) | Placement Note |")
-        lines.append("|---|---|---:|---:|---|---|")
+        lines.append("| Designator | Room | X (mm) | Y (mm) | Rot | Footprint (mm) | Placement Note |")
+        lines.append("|---|---|---:|---:|---:|---|---|")
         for p in self.placements:
             lines.append(
-                f"| `{p.designator}` | {p.room} | {p.x_mm:.2f} | {p.y_mm:.2f} | {p.width_mm:.1f}x{p.height_mm:.1f} | {p.reason} |"
+                f"| `{p.designator}` | {p.room} | {p.x_mm:.2f} | {p.y_mm:.2f} | {p.rotation:.0f}° | {p.width_mm:.1f}x{p.height_mm:.1f} | {p.reason} |"
             )
         return "\n".join(lines) + "\n"
 
 
 def _measure_component_size(comp: PcbComponent, pads: list[PcbPad]) -> tuple[float, float]:
-    """Return conservative (width_mm, height_mm) courtyard size for a PCB component."""
+    """Return conservative (width_mm, height_mm) courtyard size for a PCB component (including plastic/metal housing)."""
+    fp = f"{comp.footprint} {comp.name}".upper()
+    des_u = comp.designator.strip().upper()
     cy = _component_courtyard(comp, pads)
     if cy is not None:
         w = max(2.2, cy[2] - cy[0])
         h = max(1.6, cy[3] - cy[1])
+        # Connectors, JST/PH headers, USB-C shells & SOT-223 tabs extend 1.5-4mm past pad bounding boxes
+        if any(k in fp for k in ("USB-C", "TYPE-C")):
+            w = max(w + 2.0, 10.5)
+            h = max(h + 2.5, 9.0)
+        elif any(k in fp for k in ("PH", "XH", "JST", "HDR", "CONN")) or des_u.startswith(("J", "H", "P", "CN")):
+            w += 3.0
+            h += 3.5
+        elif any(k in fp for k in ("SOT-223", "AMS1117", "TO-252")):
+            w += 1.5
+            h += 2.0
         return (w, h)
     # Fallback by footprint/designator naming
-    fp = f"{comp.footprint} {comp.name}".upper()
     if any(k in fp for k in ("WROOM", "ESP32")):
         return (20.0, 26.0)
     if any(k in fp for k in ("LQFP-48", "QFN-56", "LQFP-64")):
         return (10.5, 10.5)
     if "USB-C" in fp or "TYPE-C" in fp:
-        return (10.0, 8.5)
+        return (10.5, 9.0)
     if "SOT-223" in fp or "AMS1117" in fp:
-        return (7.5, 7.5)
+        return (8.5, 8.5)
     if "0805" in fp:
         return (3.0, 2.0)
     if "0603" in fp:
@@ -295,6 +336,129 @@ def _infer_rooms_from_pcb(snapshot: PcbSnapshot, pads_by_comp: dict[str, list[Pc
     return [{"room": k, "components": sorted(v)} for k, v in rooms.items() if v]
 
 
+def _is_ground_net(net: str) -> bool:
+    u = net.strip().upper()
+    return u in {"GND", "AGND", "DGND", "PGND", "VSS", "VSSA", "0V"} or u.startswith("GND")
+
+
+def _rotated_pad_xy(
+    comp: PcbComponent,
+    pad: PcbPad,
+    target_x: float,
+    target_y: float,
+    target_rot: float,
+) -> tuple[float, float]:
+    """Compute world (x_mm, y_mm) of `pad` after moving `comp` to `(target_x, target_y, target_rot)`."""
+    dx = pad.x_mm - comp.x_mm
+    dy = pad.y_mm - comp.y_mm
+    dtheta = math.radians((target_rot - comp.rotation) % 360.0)
+    ca = math.cos(dtheta)
+    sa = math.sin(dtheta)
+    return (target_x + dx * ca - dy * sa, target_y + dx * sa + dy * ca)
+
+
+def _compute_signal_hpwl_mm(
+    placements: list[PcbPlacementItem],
+    comp_map: dict[str, PcbComponent],
+    pads_by_comp: dict[str, list[PcbPad]],
+) -> float:
+    """Compute total Half-Perimeter Wirelength (HPWL) across all non-power/non-GND signal nets."""
+    net_pts: dict[str, list[tuple[float, float]]] = {}
+    for item in placements:
+        comp = comp_map.get(item.designator)
+        if comp is None:
+            continue
+        for pad in pads_by_comp.get(item.designator, []):
+            if not pad.net or _is_power_net(pad.net) or _is_ground_net(pad.net):
+                continue
+            net_pts.setdefault(pad.net.upper(), []).append(
+                _rotated_pad_xy(comp, pad, item.x_mm, item.y_mm, item.rotation)
+            )
+    total = 0.0
+    for pts in net_pts.values():
+        if len(pts) < 2:
+            continue
+        xs = [p[0] for p in pts]
+        ys = [p[1] for p in pts]
+        total += (max(xs) - min(xs)) + (max(ys) - min(ys))
+    return total
+
+
+def _optimize_orientations_hpwl(
+    placements: list[PcbPlacementItem],
+    comp_map: dict[str, PcbComponent],
+    pads_by_comp: dict[str, list[PcbPad]],
+    reserved_boxes: list[tuple[float, float, float, float]],
+    safe_bounds: tuple[float, float, float, float],
+) -> tuple[float, float, int]:
+    """Greedy 0/90/180/270-degree orientation optimizer minimizing signal-net HPWL with 0 courtyard overlap.
+
+    Inspired by open-source EDA placers (`kicad-auto-designer` / academic HPWL refinement).
+    """
+    before_hpwl = _compute_signal_hpwl_mm(placements, comp_map, pads_by_comp)
+    if before_hpwl <= 0.0:
+        return (0.0, 0.0, 0)
+
+    min_bx, min_by, max_bx, max_by = safe_bounds
+    cur_hpwl = before_hpwl
+    rotated_count = 0
+
+    def item_box(it: PcbPlacementItem, rot: float) -> tuple[float, float, float, float]:
+        quarter = int(round((rot - it.rotation) / 90.0)) % 2 != 0
+        w = it.height_mm if quarter else it.width_mm
+        h = it.width_mm if quarter else it.height_mm
+        return (it.x_mm - w / 2.0, it.y_mm - h / 2.0, it.x_mm + w / 2.0, it.y_mm + h / 2.0)
+
+    for idx, item in enumerate(placements):
+        comp = comp_map.get(item.designator)
+        if comp is None:
+            continue
+        # Keep edge USB-C connectors & MCUs in their primary orientation for mechanical / fanout symmetry
+        fp_blob = f"{comp.name} {comp.footprint}".upper()
+        if any(k in fp_blob for k in ("USB-C", "TYPE-C")) or _is_mcu_component(comp, pads_by_comp):
+            continue
+        sig_pads = [
+            p for p in pads_by_comp.get(item.designator, [])
+            if p.net and not _is_power_net(p.net) and not _is_ground_net(p.net)
+        ]
+        if not sig_pads:
+            continue
+
+        other_boxes = list(reserved_boxes) + [
+            (o.x_mm - o.width_mm / 2.0, o.y_mm - o.height_mm / 2.0, o.x_mm + o.width_mm / 2.0, o.y_mm + o.height_mm / 2.0)
+            for j, o in enumerate(placements)
+            if j != idx
+        ]
+        orig_rot = item.rotation
+        orig_w, orig_h = item.width_mm, item.height_mm
+        best_rot = orig_rot
+        best_hpwl = cur_hpwl
+
+        for cand_rot in (0.0, 90.0, 180.0, 270.0):
+            if abs((cand_rot - orig_rot) % 360.0) < 0.1:
+                continue
+            cand_box = item_box(item, cand_rot)
+            if cand_box[0] < min_bx or cand_box[2] > max_bx or cand_box[1] < min_by or cand_box[3] > max_by:
+                continue
+            if any(_boxes_overlap(cand_box, ob, pad_mm=0.6) for ob in other_boxes):
+                continue
+            item.rotation = cand_rot
+            cand_hpwl = _compute_signal_hpwl_mm(placements, comp_map, pads_by_comp)
+            if cand_hpwl < best_hpwl - 0.25:
+                best_hpwl = cand_hpwl
+                best_rot = cand_rot
+
+        item.rotation = best_rot
+        if abs((best_rot - orig_rot) % 360.0) >= 0.1:
+            if int(round((best_rot - orig_rot) / 90.0)) % 2 != 0:
+                item.width_mm, item.height_mm = orig_h, orig_w
+            cur_hpwl = best_hpwl
+            rotated_count += 1
+            item.reason = f"{item.reason} [HPWL rot {best_rot:.0f}°]"
+
+    return (before_hpwl, cur_hpwl, rotated_count)
+
+
 def plan_pcb_room_placement(
     snapshot: PcbSnapshot,
     *,
@@ -302,6 +466,11 @@ def plan_pcb_room_placement(
     board_width_mm: float | None = None,
     board_height_mm: float | None = None,
     edge_margin_mm: float = 3.0,
+    optimize_orientation: bool = True,
+    draw_board_outline: bool = False,
+    corner_radius_mm: float = 2.0,
+    mounting_holes: bool = False,
+    tidy_silkscreen: bool = False,
 ) -> PcbPlacementReport:
     """Compute a deterministic, zero-overlap, net-aware modular PCB pre-placement plan."""
     pads_by_comp: dict[str, list[PcbPad]] = {}
@@ -356,6 +525,32 @@ def plan_pcb_room_placement(
         clean_rooms.append({"room": "Misc Components", "components": leftovers})
 
     placed_boxes: list[tuple[float, float, float, float]] = []
+    reserved_boxes: list[tuple[float, float, float, float]] = []
+    hole_specs: list[dict[str, float]] = []
+    if mounting_holes:
+        # Reserve 4 corner M3 mounting holes (3.2 mm drill, 5.8 mm pad, 4.5 mm corner inset)
+        inset = max(4.5, edge_margin_mm + 1.5)
+        hole_coords = [
+            (ox + inset, oy + inset),
+            (ox + bw - inset, oy + inset),
+            (ox + inset, oy + bh - inset),
+            (ox + bw - inset, oy + bh - inset),
+        ]
+        for idx_h, (hx, hy) in enumerate(hole_coords, start=1):
+            hbox = (hx - 3.3, hy - 3.3, hx + 3.3, hy + 3.3)
+            placed_boxes.append(hbox)
+            reserved_boxes.append(hbox)
+            hole_specs.append(
+                {
+                    "name": f"MH{idx_h}",
+                    "xMm": round(hx, 2),
+                    "yMm": round(hy, 2),
+                    "xMil": _mm_to_mil(hx),
+                    "yMil": _mm_to_mil(hy),
+                    "drillMil": _mm_to_mil(3.2),
+                    "padMil": _mm_to_mil(5.8),
+                }
+            )
     placements: list[PcbPlacementItem] = []
     placed_pos: dict[str, tuple[float, float]] = {}
 
@@ -538,6 +733,19 @@ def plan_pcb_room_placement(
             ty = cur_y - row * (max(h, 4.0) + 2.0)
             place_one(d, rname, tx, ty, 0.0, f"Grouped in room '{rname}'", pad_mm=1.0)
 
+    before_hpwl = _compute_signal_hpwl_mm(placements, comp_map, pads_by_comp)
+    after_hpwl = before_hpwl
+    rotated_count = 0
+    if optimize_orientation:
+        before_hpwl, after_hpwl, rotated_count = _optimize_orientations_hpwl(
+            placements,
+            comp_map,
+            pads_by_comp,
+            reserved_boxes,
+            safe_bounds,
+        )
+    hpwl_pct = ((before_hpwl - after_hpwl) / before_hpwl * 100.0) if before_hpwl > 0.0 else 0.0
+
     return PcbPlacementReport(
         project_name=snapshot.project_name,
         pcb_name=snapshot.pcb_name,
@@ -547,6 +755,14 @@ def plan_pcb_room_placement(
         room_count=len(clean_rooms),
         rooms=clean_rooms,
         placements=placements,
+        before_hpwl_mm=before_hpwl,
+        after_hpwl_mm=after_hpwl,
+        hpwl_reduction_pct=hpwl_pct,
+        rotated_count=rotated_count,
+        draw_board_outline=draw_board_outline,
+        corner_radius_mm=corner_radius_mm,
+        mounting_holes=hole_specs,
+        tidy_silkscreen=tidy_silkscreen,
     )
 
 
@@ -556,10 +772,23 @@ def generate_pcb_place_script(
     import_changes: bool = False,
 ) -> str:
     """Render standalone JLCEDA Pro JS script (`pcb_place.js`) for the planned placement."""
+    ox_mm, oy_mm = report.board_origin_mm
+    bw_mm, bh_mm = report.board_size_mm
     plan = {
         "pcbName": report.pcb_name,
         "importChanges": import_changes,
         "placements": [p.to_dict() for p in report.placements],
+        "drawBoardOutline": report.draw_board_outline,
+        "boardOutline": {
+            "minXMil": _mm_to_mil(ox_mm),
+            "minYMil": _mm_to_mil(oy_mm),
+            "maxYMil": _mm_to_mil(oy_mm + bh_mm),
+            "widthMil": _mm_to_mil(bw_mm),
+            "heightMil": _mm_to_mil(bh_mm),
+            "cornerRadiusMil": _mm_to_mil(max(0.0, report.corner_radius_mm)),
+        },
+        "mountingHoles": report.mounting_holes,
+        "tidySilkscreen": report.tidy_silkscreen,
     }
     return render_js_template("pcb_place.js", json_vars={"PLAN_JSON": plan})
 
@@ -576,6 +805,11 @@ def place_pcb_components(
     schematic_ir: HardwareIR | None = None,
     board_width_mm: float | None = None,
     board_height_mm: float | None = None,
+    optimize_orientation: bool = True,
+    draw_board_outline: bool = False,
+    corner_radius_mm: float = 2.0,
+    mounting_holes: bool = False,
+    tidy_silkscreen: bool = False,
     out_dir: str | Path | None = None,
     timeout_s: int = 60,
 ) -> PcbPlacementReport:
@@ -640,6 +874,11 @@ def place_pcb_components(
         schematic_ir=schematic_ir,
         board_width_mm=board_width_mm,
         board_height_mm=board_height_mm,
+        optimize_orientation=optimize_orientation,
+        draw_board_outline=draw_board_outline,
+        corner_radius_mm=corner_radius_mm,
+        mounting_holes=mounting_holes,
+        tidy_silkscreen=tidy_silkscreen,
     )
     report.before_audit = before_audit_rep.to_dict()
 
@@ -677,6 +916,9 @@ def place_pcb_components(
         val = invoked.get("value") or {}
         report.applied_live = True
         report.moved_count = int(val.get("movedCount", 0))
+        report.outline_drawn = bool(val.get("outlineDrawn", False))
+        report.mounting_holes_created = int(val.get("mountingHolesCreated", 0))
+        report.silkscreen_moved_count = int(val.get("silkscreenMovedCount", 0))
         after_audit_rep = audit_live_pcb(
             session_id=target_session,
             pcb_name=report.pcb_name,

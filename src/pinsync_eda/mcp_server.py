@@ -31,6 +31,7 @@ from pinsync_eda.ir import HardwareIR
 from pinsync_eda.layout_audit import audit_live_schematic
 from pinsync_eda.linter import lint_hardware_ir
 from pinsync_eda.pcb_audit import audit_live_pcb, audit_pcb_snapshot, load_pcb_snapshot
+from pinsync_eda.pcb_finish import finish_live_pcb
 from pinsync_eda.pcb_place import place_pcb_components
 from pinsync_eda.rules_loader import search_lcsc_catalog
 from pinsync_eda.sch_diff import diff_schematics
@@ -249,7 +250,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
     },
     {
         "name": "pinsync_pcb_place",
-        "description": "Net-aware modular PCB room pre-placement: organizes imported footprints into zero-overlap functional rooms with decoupling caps snapped beside parent IC VDD pads and crystals tightly adjacent to the MCU; supports dry-run JS generation or live JLCEDA Pro execution with before/after pcb-audit.",
+        "description": "Net-aware modular PCB room pre-placement with HPWL 0/90/180/270-deg orientation optimization, optional rounded Board Outline, 4x M3 mounting holes, and JLCPCB silkscreen de-overlap; supports dry-run JS generation or live JLCEDA Pro execution with before/after pcb-audit.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -263,7 +264,36 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                 "schematic": {"type": "string", "description": "Optional schematic (.eprj3/.net/IR .json) for room grouping"},
                 "board_width_mm": {"type": "number"},
                 "board_height_mm": {"type": "number"},
+                "optimize_orientation": {"type": "boolean", "description": "Optimize 0/90/180/270-deg component rotation for minimum signal HPWL (default true)"},
+                "board_outline": {"type": "boolean", "description": "Draw rounded rectangular BOARD_OUTLINE around placed footprints"},
+                "corner_radius_mm": {"type": "number", "description": "Board outline corner radius in mm (default 2.0)"},
+                "mounting_holes": {"type": "boolean", "description": "Reserve corners and place 4x M3 non-plated mounting holes"},
+                "tidy_silkscreen": {"type": "boolean", "description": "Auto-deoverlap PCB silkscreen Designators off pads and enforce >=1.0mm legibility"},
                 "out": {"type": "string", "description": "Optional output directory for pcb_place.js and report JSON"},
+            },
+        },
+    },
+    {
+        "name": "pinsync_pcb_finish",
+        "description": "Live JLCEDA Pro PCB finishing pipeline: non-blocking autorouting (startAutoRouting + getAutoJobStatus), dual-layer solid GND copper pour (inset >=0.4mm from board edge), silkscreen de-overlap, JLCPCB Gerber/BOM/PickAndPlace fab export, and final 10-rule DFM audit.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "session": {"type": "string"},
+                "project": {"type": "string"},
+                "pcb": {"type": "string"},
+                "schematic": {"type": "string", "description": "Optional schematic (.eprj3/.net/IR .json) for BOM parity audit"},
+                "autoroute": {"type": "boolean", "description": "Run JLCEDA Pro async autorouting job"},
+                "autoroute_mode": {"type": "string", "enum": ["completion", "faster", "ultra_fast"]},
+                "clear_routing": {"type": "boolean"},
+                "autoroute_timeout_s": {"type": "integer"},
+                "pour_gnd": {"type": "boolean", "description": "Create dual-layer solid GND copper pours and rebuild"},
+                "pour_net": {"type": "string", "description": "Copper pour net name (default GND)"},
+                "pour_layers": {"type": "array", "items": {"type": "integer"}, "description": "Copper layer IDs (default [1, 2])"},
+                "edge_inset_mm": {"type": "number", "description": "Board edge copper inset in mm (default 0.4)"},
+                "tidy_silkscreen": {"type": "boolean", "description": "De-overlap PCB silkscreen Designators off pads"},
+                "export_fab": {"type": "boolean", "description": "Export Gerber.zip, PickAndPlace.csv, and BOM.csv to out/fab/"},
+                "out": {"type": "string", "description": "Output directory for fab files and pcb_finish_report.json"},
             },
         },
     },
@@ -527,6 +557,34 @@ def dispatch_tool(name: str, arguments: dict[str, Any] | None = None) -> dict[st
             schematic_ir=sch_ir,
             board_width_mm=args.get("board_width_mm"),
             board_height_mm=args.get("board_height_mm"),
+            optimize_orientation=bool(args.get("optimize_orientation", True)),
+            draw_board_outline=bool(args.get("board_outline", False)),
+            corner_radius_mm=float(args.get("corner_radius_mm", 2.0)),
+            mounting_holes=bool(args.get("mounting_holes", False)),
+            tidy_silkscreen=bool(args.get("tidy_silkscreen", False)),
+            out_dir=args.get("out"),
+        )
+        data = rep.to_dict()
+        data["markdown"] = rep.to_markdown()
+        return data
+
+    if name == "pinsync_pcb_finish":
+        sch_ir = _load_ir({"source": args["schematic"]}) if args.get("schematic") else None
+        rep = finish_live_pcb(
+            session_id=args.get("session"),
+            project_hint=args.get("project"),
+            pcb_name=args.get("pcb"),
+            schematic_ir=sch_ir,
+            autoroute=bool(args.get("autoroute", False)),
+            autoroute_mode=str(args.get("autoroute_mode") or "completion"),
+            clear_routing=bool(args.get("clear_routing", False)),
+            autoroute_timeout_s=int(args.get("autoroute_timeout_s", 120)),
+            pour_gnd=bool(args.get("pour_gnd", False)),
+            pour_net=str(args.get("pour_net") or "GND"),
+            pour_layers=args.get("pour_layers"),
+            edge_inset_mm=float(args.get("edge_inset_mm", 0.4)),
+            tidy_silkscreen=bool(args.get("tidy_silkscreen", False)),
+            export_fab=bool(args.get("export_fab", False)),
             out_dir=args.get("out"),
         )
         data = rep.to_dict()

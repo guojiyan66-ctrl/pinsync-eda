@@ -19,6 +19,11 @@ from pinsync_eda.pcb_audit import (
     PcbSnapshot,
     audit_pcb_snapshot,
 )
+from pinsync_eda.pcb_finish import (
+    PcbFinishReport,
+    build_gnd_pour_rect_mil,
+    generate_pcb_finish_script,
+)
 from pinsync_eda.pcb_place import (
     generate_pcb_place_script,
     place_pcb_components,
@@ -211,6 +216,111 @@ class TestPcbRoomPrePlacer(unittest.TestCase):
             self.assertEqual(sc["placed_count"], 8)
             self.assertTrue((out_dir / "pcb_place.js").exists())
             self.assertTrue((out_dir / "pcb_place_report.json").exists())
+
+    def test_hpwl_rotation_reduces_wirelength_and_reserves_m3_mounting_holes(self) -> None:
+        # Place U1 on the left and a 2-pin resistor R1 on the right with its connected signal pad facing away (180 deg)
+        comps = [
+            PcbComponent(id="u1", designator="U1", name="STM32F103C8T6", footprint="LQFP-48", x_mm=10.0, y_mm=10.0),
+            PcbComponent(id="r1", designator="R1", name="1k", footprint="R0805", x_mm=20.0, y_mm=10.0),
+        ]
+        pads = [
+            PcbPad(component="U1", number="1", net="SIG_A", x_mm=14.0, y_mm=10.0, width_mm=0.8, height_mm=0.8),
+            PcbPad(component="U1", number="2", net="SIG_B", x_mm=14.0, y_mm=12.0, width_mm=0.8, height_mm=0.8),
+            PcbPad(component="U1", number="3", net="3V3", x_mm=6.0, y_mm=10.0, width_mm=0.8, height_mm=0.8),
+            PcbPad(component="U1", number="4", net="GND", x_mm=6.0, y_mm=6.0, width_mm=0.8, height_mm=0.8),
+            # Make pad 1 (SIG_A) sit far on the +X side of R1 so rotating 180 deg pulls SIG_A closer to U1
+            PcbPad(component="R1", number="1", net="SIG_A", x_mm=22.0, y_mm=10.0, width_mm=1.0, height_mm=1.2),
+            PcbPad(component="R1", number="2", net="GND", x_mm=18.0, y_mm=10.0, width_mm=1.0, height_mm=1.2),
+        ]
+        snap = PcbSnapshot(
+            project_name="HpwlBoard",
+            pcb_name="PCB1",
+            components=comps,
+            pads=pads,
+            board_outline=PcbBoardOutline(min_x_mm=0.0, min_y_mm=0.0, max_x_mm=60.0, max_y_mm=50.0),
+        )
+        plan = plan_pcb_room_placement(
+            snap,
+            optimize_orientation=True,
+            draw_board_outline=True,
+            corner_radius_mm=2.5,
+            mounting_holes=True,
+            tidy_silkscreen=True,
+        )
+        self.assertLessEqual(plan.after_hpwl_mm, plan.before_hpwl_mm)
+        self.assertGreaterEqual(plan.rotated_count, 1)
+        self.assertEqual(len(plan.mounting_holes), 4)
+        # Ensure zero placed components collide with any reserved M3 mounting hole
+        for h in plan.mounting_holes:
+            for p in plan.placements:
+                dist = ((p.x_mm - h["xMm"]) ** 2 + (p.y_mm - h["yMm"]) ** 2) ** 0.5
+                self.assertGreater(dist, 3.0, msg=f"{p.designator} overlaps mounting hole {h['name']}")
+
+        js = generate_pcb_place_script(plan)
+        self.assertIn("pcb_MathPolygon.createPolygon", js)
+        self.assertIn("pcb_PrimitivePad.create", js)
+        self.assertIn("pcb_PrimitiveAttribute.modify", js)
+        self.assertIn('"tidySilkscreen": true', js)
+
+    def test_pcb_finish_cli_pour_geometry_and_js_syntax(self) -> None:
+        parser = build_parser()
+        ns = parser.parse_args(
+            [
+                "pcb-finish",
+                "--autoroute",
+                "--autoroute-mode",
+                "completion",
+                "--pour-gnd",
+                "--tidy-silkscreen",
+                "--export-fab",
+                "--out",
+                "tmp/fab_test",
+                "--format",
+                "json",
+            ]
+        )
+        self.assertEqual(ns.command, "pcb-finish")
+        self.assertTrue(ns.autoroute)
+        self.assertTrue(ns.pour_gnd)
+        self.assertTrue(ns.tidy_silkscreen)
+        self.assertTrue(ns.export_fab)
+
+        pour_rect = build_gnd_pour_rect_mil(origin_mm=(0.0, 0.0), size_mm=(70.0, 55.0), edge_inset_mm=0.2)
+        # Enforces JLCPCB safe >= 0.35mm inset even if caller requests 0.2mm
+        self.assertGreaterEqual(pour_rect["edgeInsetMil"], 13.5)
+        self.assertAlmostEqual(pour_rect["widthMil"], round((70.0 - 0.7) / 0.0254, 1), places=1)
+
+        node = shutil.which("node")
+        for action in ("autoroute_start", "autoroute_status", "pour_gnd", "export_fab"):
+            js = generate_pcb_finish_script({"action": action, "pcbName": "PCB1", "pourNet": "GND", "layers": [1, 2]})
+            self.assertIn("pcb_PrimitivePour.create", js)
+            self.assertIn("pcb_Document.startAutoRouting", js)
+            self.assertIn("pcb_ManufactureData.getGerberFile", js)
+            if node:
+                res = subprocess.run(
+                    [node, "-e", "new Function('return async function(){' + process.argv[1] + '\\n}')", js],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertEqual(res.returncode, 0, msg=res.stderr)
+
+        rep = PcbFinishReport(
+            project_name="Demo",
+            pcb_name="PCB1",
+            autoroute_requested=True,
+            autoroute_status="completed",
+            pour_gnd_requested=True,
+            pours_created=[{"layer": 1, "net": "GND"}, {"layer": 2, "net": "GND"}],
+            copper_rebuilt=True,
+            tidy_silkscreen_requested=True,
+            silkscreen_moved_count=5,
+            export_fab_requested=True,
+            fab_files={"gerber": "tmp/fab/Demo_Gerber.zip"},
+        )
+        md = rep.to_markdown()
+        self.assertIn("GND Copper Pour", md)
+        self.assertIn("Demo_Gerber.zip", md)
 
 
 if __name__ == "__main__":
