@@ -99,6 +99,8 @@ class PcbFinishReport:
     autoroute_progress: int = 0
     autoroute_error: str = ""
     autoroute_duration_s: float = 0.0
+    bends_healed_acute: int = 0
+    bends_healed_right: int = 0
     pour_gnd_requested: bool = False
     pours_created: list[dict[str, Any]] = field(default_factory=list)
     copper_rebuilt: bool = False
@@ -124,6 +126,8 @@ class PcbFinishReport:
             "autoroute_progress": self.autoroute_progress,
             "autoroute_error": self.autoroute_error,
             "autoroute_duration_s": round(self.autoroute_duration_s, 1),
+            "bends_healed_acute": self.bends_healed_acute,
+            "bends_healed_right": self.bends_healed_right,
             "pour_gnd_requested": self.pour_gnd_requested,
             "pours_created": self.pours_created,
             "copper_rebuilt": self.copper_rebuilt,
@@ -149,6 +153,10 @@ class PcbFinishReport:
             lines.append(
                 f"- **Autorouting**: `{self.autoroute_status}` "
                 f"(job=`{self.autoroute_job_id or 'N/A'}`, progress=`{self.autoroute_progress}%`, {self.autoroute_duration_s:.1f}s{err_note})"
+            )
+        if self.bends_healed_acute or self.bends_healed_right:
+            lines.append(
+                f"- **Rule 15 Trace Bend Auto-Heal**: `{self.bends_healed_acute}` acute (<85°) + `{self.bends_healed_right}` right-angle (90°) corner(s) converted to 135°/orthogonal"
             )
         if self.pour_gnd_requested:
             layers = ", ".join(f"L{p.get('layer')}({p.get('net')})" for p in self.pours_created) or "none"
@@ -183,7 +191,7 @@ class PcbFinishReport:
         if self.after_audit:
             stats = self.after_audit.get("stats") or {}
             lines.append(
-                f"- **Post-Finish 14-Rule PCB Audit**: "
+                f"- **Post-Finish 15-Rule PCB Audit**: "
                 f"Passed=`{self.after_audit.get('passed')}` | "
                 f"Errors=`{self.after_audit.get('error_count')}` | "
                 f"Warnings=`{self.after_audit.get('warning_count')}` | "
@@ -510,6 +518,24 @@ def finish_live_pcb(
                 final_state = "timeout_cancelled"
             report.autoroute_status = final_state
         report.autoroute_duration_s = time.monotonic() - t0
+
+        # 1b. Post-route Rule 15 trace bend auto-healer (convert acute <85 deg & 90 deg corners to 135 deg/orthogonal)
+        if report.autoroute_status == "completed":
+            try:
+                heal_js = generate_pcb_finish_script(
+                    {
+                        "action": "heal_trace_bends",
+                        "pcbName": report.pcb_name or pcb_name or "",
+                        "acuteErrDeg": 85.0,
+                        "rightWarnDeg": 95.0,
+                        "pourNet": pour_net if pour_gnd else "",
+                    }
+                )
+                heal_res = _invoke_pcb_js(binary, target_session, heal_js, timeout_s=max(timeout_s, 90))
+                report.bends_healed_acute = int(heal_res.get("healedAcute", 0))
+                report.bends_healed_right = int(heal_res.get("healedRight", 0))
+            except Exception:
+                pass
 
     # 2. Optional Dual-Layer Solid GND Copper Pour (TOP + BOTTOM, >= 0.40 mm board-edge inset, no dead islands)
     if pour_gnd:

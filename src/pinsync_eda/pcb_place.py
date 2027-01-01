@@ -546,6 +546,47 @@ def _crystal_load_caps(
     return matched
 
 
+def _detect_devkit_socket_pair(
+    comp_map: dict[str, PcbComponent],
+    pads_by_comp: dict[str, list[PcbPad]],
+) -> tuple[str, str, float] | None:
+    """Detect a matched pair of long 1xN female/male DevKit socket headers (e.g. J1A/J1B 1x19P).
+
+    Returns (row_a_des, row_b_des, row_pitch_mm) or None.
+    Standard mechanical row pitches:
+    - 19 pins (38P ESP32-DevKitC-V4): 25.40 mm (1000 mil)
+    - 15 pins (30P ESP32-DevKit):     22.86 mm (900 mil)
+    - 20 pins (40P Raspberry Pi Pico): 17.78 mm (700 mil)
+    """
+    long_headers: list[tuple[str, int]] = []
+    for des, comp in sorted(comp_map.items()):
+        npads = len(pads_by_comp.get(des, []))
+        if npads < 12:
+            continue
+        blob = f"{des} {comp.name} {comp.footprint}".upper()
+        if des.upper().startswith(("J", "H", "P", "CN")) or any(k in blob for k in ("HDR", "HEADER", "SOCKET", "PIN")):
+            long_headers.append((des, npads))
+    if len(long_headers) < 2:
+        return None
+    # Prefer matching A/B suffix pair with identical pin count (e.g. J1A + J1B)
+    for i in range(len(long_headers)):
+        d1, n1 = long_headers[i]
+        for j in range(i + 1, len(long_headers)):
+            d2, n2 = long_headers[j]
+            if n1 != n2:
+                continue
+            same_stem = (
+                len(d1) >= 2
+                and len(d2) >= 2
+                and d1[:-1].upper() == d2[:-1].upper()
+                and {d1[-1].upper(), d2[-1].upper()} in ({"A", "B"}, {"L", "R"}, {"1", "2"})
+            )
+            if same_stem or len(long_headers) == 2:
+                pitch = 25.40 if n1 == 19 else (22.86 if n1 == 15 else (17.78 if n1 == 20 else 25.40))
+                return (d1, d2, pitch)
+    return None
+
+
 def plan_pcb_room_placement(
     snapshot: PcbSnapshot,
     *,
@@ -583,9 +624,17 @@ def plan_pcb_room_placement(
     }
 
     # Determine board box: when drawing a fresh outline without explicit dims, compute clean ~1.18:1 aspect box at (0,0)
+    mcu_preview = [d for d, c in comp_map.items() if _is_mcu_component(c, pads_by_comp)]
+    devkit_pair = _detect_devkit_socket_pair(comp_map, pads_by_comp) if not mcu_preview else None
+
     total_area = sum((w + 2.6) * (h + 2.6) for w, h in sizes.values())
     auto_w = max(55.0, math.ceil(math.sqrt(total_area * 2.5 * 1.18) / 5.0) * 5.0)
     auto_h = max(45.0, math.ceil((total_area * 2.5 / auto_w) / 5.0) * 5.0)
+    if devkit_pair is not None:
+        da, db, row_pitch_mm = devkit_pair
+        sock_len = max(max(sizes[da]), max(sizes[db]))
+        auto_w = max(auto_w, math.ceil((sock_len + 32.0) / 2.0) * 2.0)
+        auto_h = max(auto_h, math.ceil((row_pitch_mm + 36.0) / 2.0) * 2.0)
 
     if draw_board_outline:
         ox, oy = 0.0, 0.0
@@ -681,12 +730,18 @@ def plan_pcb_room_placement(
         pad_mm: float = 1.3,
         custom_bounds: tuple[float, float, float, float] | None = None,
         lock_rot: bool = False,
+        exact_pos: bool = False,
+        extra_keepouts: list[tuple[float, float, float, float]] | None = None,
     ) -> None:
         if des in placed_pos or des not in comp_map:
             return
         w, h = _effective_wh(des, rot)
         bnds = custom_bounds or safe_bounds
-        cx, cy = _find_non_overlapping_pos(tx, ty, w, h, placed_boxes, bounds=bnds, pad_mm=pad_mm)
+        if exact_pos:
+            cx, cy = round(tx, 2), round(ty, 2)
+        else:
+            obstacles = placed_boxes + (extra_keepouts or [])
+            cx, cy = _find_non_overlapping_pos(tx, ty, w, h, obstacles, bounds=bnds, pad_mm=pad_mm)
         placed_boxes.append((cx - w / 2.0, cy - h / 2.0, cx + w / 2.0, cy + h / 2.0))
         placed_pos[des] = (cx, cy)
         placed_rot[des] = rot
@@ -780,6 +835,49 @@ def plan_pcb_room_placement(
     primary_mcu = mcu_des_list[0] if mcu_des_list else None
     mcu_xy = placed_pos.get(primary_mcu, (center_x, center_y)) if primary_mcu else (center_x, center_y)
     mcu_wh = sizes.get(primary_mcu, (10.0, 10.0)) if primary_mcu else (10.0, 10.0)
+
+    # 2b. DevKit Dual-Row Socket Mechanical Lock (e.g. J1A + J1B 1x19P ESP32-DevKitC at exact 25.40 mm pitch!)
+    devkit_tall_keepouts: list[tuple[float, float, float, float]] = []
+    if devkit_pair is not None:
+        da, db, row_pitch_mm = devkit_pair
+        # Orient both headers horizontally (rot=0 so Pin 1 is LEFT, Pin N is RIGHT on both rails)
+        sock_w, sock_h = _effective_wh(da, 0.0)
+        sock_cx = _snap_mm(ox + bw * 0.48, 0.5)
+        # Anchor socket pair slightly below vertical midpoint so TOP edge has full room for peripheral headers
+        row_a_y = _snap_mm(oy + hole_inset + 5.5 + sock_h / 2.0, 0.5)
+        row_b_y = round(row_a_y + row_pitch_mm, 2)
+        place_one(
+            da,
+            "2. MCU Core & Decoupling",
+            sock_cx,
+            row_a_y,
+            0.0,
+            f"DevKit socket Row-A mechanically locked parallel to {db} (exact {row_pitch_mm:.2f} mm pitch)",
+            lock_rot=True,
+            exact_pos=True,
+        )
+        place_one(
+            db,
+            "2. MCU Core & Decoupling",
+            sock_cx,
+            row_b_y,
+            0.0,
+            f"DevKit socket Row-B mechanically locked parallel to {da} (exact {row_pitch_mm:.2f} mm pitch)",
+            lock_rot=True,
+            exact_pos=True,
+        )
+        # Keep tall peripheral connectors & switches OUTSIDE the plugged-in DevKit module courtyard
+        # (low-profile 0805 SMD passives R/C/D may still nest neatly inside or beside the socket)
+        devkit_tall_keepouts.append(
+            (
+                sock_cx - sock_w / 2.0 - 2.0,
+                row_a_y - sock_h / 2.0 - 2.0,
+                sock_cx + sock_w / 2.0 + 2.0,
+                row_b_y + sock_h / 2.0 + 2.0,
+            )
+        )
+        mcu_xy = (sock_cx, (row_a_y + row_b_y) / 2.0)
+        mcu_wh = (sock_w, row_pitch_mm + sock_h)
 
     # 3. Snap Crystals directly facing the MCU's ACTUAL OSC pins + immediately pair Crystal Load Caps!
     crystals = [d for d, c in comp_map.items() if _is_crystal(c) and d not in placed_pos]
@@ -1020,19 +1118,34 @@ def plan_pcb_room_placement(
             ("BOTTOM", max(clear_x0, min(clear_x1, ax)), oy + edge_margin_mm + h / 2.0 + 0.5),
             ("LEFT", ox + edge_margin_mm + vw / 2.0 + 0.5, max(clear_y0, min(clear_y1, ay))),
         ]
-        edge_name, tx, ty = min(edge_candidates, key=lambda ec: math.hypot(ec[1] - ax, ec[2] - ay))
-        if edge_name in ("LEFT", "RIGHT") and elongated:
-            conn_rot = _best_edge_header_rot(d, tx, ty, (270.0, 90.0))
+        # Slide switches (SW* / MSK12 / SS-12): place cleanly along LEFT edge clear of DevKit & corner holes
+        is_slide_sw = d.upper().startswith("SW") or any(
+            k in f"{comp_map[d].name} {comp_map[d].footprint}".upper() for k in ("MSK12", "SS-12", "SLIDE")
+        )
+        if is_slide_sw and devkit_tall_keepouts:
+            edge_name = "LEFT"
+            tx = ox + edge_margin_mm + max(w, h) / 2.0 + 1.0
+            ty = max(clear_y0, min(clear_y1, ay))
+            conn_rot = 270.0 if elongated else 0.0
             lock_conn = True
         else:
-            conn_rot = _best_edge_header_rot(d, tx, ty, (180.0, 0.0))
-            lock_conn = False
-        # Constrain TOP-edge headers into the top perimeter strip so J1 | J2 | H1 align cleanly in one row
+            edge_name, tx, ty = min(edge_candidates, key=lambda ec: math.hypot(ec[1] - ax, ec[2] - ay))
+            if devkit_tall_keepouts and edge_name == "BOTTOM":
+                # On DevKit carrier boards, BOTTOM is occupied by J1A — route tall headers to TOP or RIGHT edge
+                non_bot = [ec for ec in edge_candidates if ec[0] in ("TOP", "RIGHT", "LEFT")]
+                edge_name, tx, ty = min(non_bot, key=lambda ec: math.hypot(ec[1] - ax, ec[2] - ay))
+            if edge_name in ("LEFT", "RIGHT") and elongated:
+                conn_rot = _best_edge_header_rot(d, tx, ty, (270.0, 90.0))
+                lock_conn = True
+            else:
+                conn_rot = _best_edge_header_rot(d, tx, ty, (180.0, 0.0))
+                lock_conn = False
+        # Constrain TOP-edge headers into the top perimeter strip so headers align cleanly in one row
         conn_bounds = safe_bounds
         if edge_name == "TOP":
             conn_bounds = (
                 ox + hole_inset + 4.5,
-                oy + bh - edge_margin_mm - max(h, 6.0) - 4.0,
+                oy + bh - edge_margin_mm - max(h, 6.0) - 5.0,
                 ox + bw - hole_inset - 4.5,
                 oy + bh - edge_margin_mm + 0.5,
             )
@@ -1043,9 +1156,10 @@ def plan_pcb_room_placement(
             ty,
             conn_rot,
             f"Perimeter connector aligned to {edge_name} board edge (rot {conn_rot:.0f}°)",
-            pad_mm=1.4,
+            pad_mm=2.0 if is_slide_sw else 1.6,
             custom_bounds=conn_bounds if edge_name == "TOP" else safe_bounds,
             lock_rot=lock_conn,
+            extra_keepouts=devkit_tall_keepouts,
         )
         if edge_name == "TOP" and d in placed_pos:
             ew_c, _ = _effective_wh(d, conn_rot)

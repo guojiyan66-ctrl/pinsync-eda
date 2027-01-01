@@ -181,6 +181,289 @@ if (action === 'autoroute_cancel') {
   return { ok: true, action, jobId: OPTS.jobId, cancelled: Boolean(cancelled) };
 }
 
+if (action === 'heal_trace_bends') {
+  // Post-route Rule 15 auto-healer: converts free-standing 90-deg corners into 135-deg miters
+  // and re-taps acute (<85 deg) acid-trap Y-junctions orthogonally, with per-fix DRC rollback.
+  const acuteErrDeg = Number(OPTS.acuteErrDeg || 85.0);
+  const rightWarnDeg = Number(OPTS.rightWarnDeg || 95.0);
+  const mergeTolMil = 1.2;   // ~0.03 mm
+  const padMarginMil = 6.0;  // ~0.15 mm
+  const round2 = (v) => Math.round(v * 100) / 100;
+
+  const safeCall = (obj, fn, fb) => {
+    try {
+      if (obj && typeof obj[fn] === 'function') {
+        const v = obj[fn]();
+        return v === undefined || v === null ? fb : v;
+      }
+    } catch (e) {}
+    return fb;
+  };
+
+  const countClearanceDrc = async () => {
+    try {
+      const tree = await eda.pcb_Drc.check(true, false, true);
+      let cnt = 0;
+      const walk = (node, cat) => {
+        if (!node) return;
+        if (Array.isArray(node)) { node.forEach(n => walk(n, cat)); return; }
+        if (typeof node === 'object') {
+          const nextCat = cat || String(node.errorType || node.rule || node.name || '');
+          let hasChildren = false;
+          for (const k of ['list', 'children', 'errors', 'items']) {
+            if (Array.isArray(node[k]) && node[k].length) {
+              hasChildren = true;
+              walk(node[k], nextCat);
+            }
+          }
+          if (!hasChildren) {
+            const cUp = String(node.errorType || nextCat || '').toUpperCase();
+            if (!cUp.includes('CONNECTION') && !cUp.includes('RATLINE')) cnt += 1;
+          }
+        }
+      };
+      walk(tree, '');
+      return cnt;
+    } catch (e) {
+      return 0;
+    }
+  };
+
+  // Collect pads & vias once for pad/via-anchor exclusion (matches Rule 15 in pcb_audit.py)
+  const padsByLayer = new Map();
+  const multiPads = [];
+  const parsePadSz = (pd) => {
+    if (Array.isArray(pd)) {
+      const nums = pd.filter(v => typeof v === 'number' && Number.isFinite(v) && v > 0);
+      if (nums.length >= 2) return [nums[0], nums[1]];
+      if (nums.length === 1) return [nums[0], nums[0]];
+    } else if (pd && typeof pd === 'object') {
+      const w = Number(pd.width || pd.diameter || pd.sizeX || 0);
+      const h = Number(pd.height || pd.diameter || pd.sizeY || w || 0);
+      if (w > 0 || h > 0) return [w || h, h || w];
+    }
+    return [24, 24];
+  };
+  try {
+    const allPads = (await eda.pcb_PrimitivePad.getAll()) || [];
+    for (const p of allPads) {
+      const layer = Number(safeCall(p, 'getState_Layer', 1));
+      const x = Number(safeCall(p, 'getState_X', 0));
+      const y = Number(safeCall(p, 'getState_Y', 0));
+      const [w, h] = parsePadSz(safeCall(p, 'getState_Pad', null));
+      const box = [x - Math.max(4, w / 2) - padMarginMil, y - Math.max(4, h / 2) - padMarginMil,
+                   x + Math.max(4, w / 2) + padMarginMil, y + Math.max(4, h / 2) + padMarginMil];
+      if (layer === 12) multiPads.push(box);
+      else {
+        if (!padsByLayer.has(layer)) padsByLayer.set(layer, []);
+        padsByLayer.get(layer).push(box);
+      }
+    }
+  } catch (e) {}
+  try {
+    const comps = (await eda.pcb_PrimitiveComponent.getAll()) || [];
+    for (const c of comps) {
+      const cid = String(safeCall(c, 'getState_PrimitiveId', ''));
+      if (!cid) continue;
+      const cpads = (await eda.pcb_PrimitiveComponent.getAllPinsByPrimitiveId(cid)) || [];
+      for (const p of cpads) {
+        const layer = Number(safeCall(p, 'getState_Layer', 1));
+        const x = Number(safeCall(p, 'getState_X', 0));
+        const y = Number(safeCall(p, 'getState_Y', 0));
+        const [w, h] = parsePadSz(safeCall(p, 'getState_Pad', null));
+        const box = [x - Math.max(4, w / 2) - padMarginMil, y - Math.max(4, h / 2) - padMarginMil,
+                     x + Math.max(4, w / 2) + padMarginMil, y + Math.max(4, h / 2) + padMarginMil];
+        if (layer === 12) multiPads.push(box);
+        else {
+          if (!padsByLayer.has(layer)) padsByLayer.set(layer, []);
+          padsByLayer.get(layer).push(box);
+        }
+      }
+    }
+  } catch (e) {}
+  const viaCircles = [];
+  try {
+    const allVias = (await eda.pcb_PrimitiveVia.getAll()) || [];
+    for (const v of allVias) {
+      const x = Number(safeCall(v, 'getState_X', 0));
+      const y = Number(safeCall(v, 'getState_Y', 0));
+      const dia = Number(safeCall(v, 'getState_Diameter', 24));
+      viaCircles.push([x, y, Math.max(6, dia / 2) + padMarginMil]);
+    }
+  } catch (e) {}
+
+  const onPadOrVia = (layer, x, y) => {
+    const lboxes = padsByLayer.get(layer) || [];
+    for (const b of lboxes) if (x >= b[0] && x <= b[2] && y >= b[1] && y <= b[3]) return true;
+    for (const b of multiPads) if (x >= b[0] && x <= b[2] && y >= b[1] && y <= b[3]) return true;
+    for (const vc of viaCircles) if (Math.hypot(x - vc[0], y - vc[1]) <= vc[2]) return true;
+    return false;
+  };
+
+  let healedAcute = 0;
+  let healedRight = 0;
+  let reverted = 0;
+  let baseDrc = await countClearanceDrc();
+
+  for (let pass = 0; pass < 2; pass += 1) {
+    const allLines = (await eda.pcb_PrimitiveLine.getAll()) || [];
+    const segs = [];
+    for (const ln of allLines) {
+      const layer = Number(safeCall(ln, 'getState_Layer', 0));
+      if (layer !== 1 && layer !== 2 && !(layer >= 15 && layer <= 22)) continue;
+      const sx = Number(safeCall(ln, 'getState_StartX', 0));
+      const sy = Number(safeCall(ln, 'getState_StartY', 0));
+      const ex = Number(safeCall(ln, 'getState_EndX', 0));
+      const ey = Number(safeCall(ln, 'getState_EndY', 0));
+      const len = Math.hypot(ex - sx, ey - sy);
+      if (len < 2.0) continue;
+      segs.push({
+        obj: ln,
+        id: String(safeCall(ln, 'getState_PrimitiveId', '')),
+        net: String(safeCall(ln, 'getState_Net', '') || ''),
+        layer,
+        sx, sy, ex, ey,
+        w: Number(safeCall(ln, 'getState_LineWidth', 10)) || 10,
+        len,
+      });
+    }
+
+    // Build vertex clusters per (layer, net)
+    const groups = new Map();
+    const addEnd = (seg, x, y, ox, oy) => {
+      const gk = `${seg.layer}|${seg.net.trim().toUpperCase()}`;
+      if (!groups.has(gk)) groups.set(gk, []);
+      const nodes = groups.get(gk);
+      let node = null;
+      for (const n of nodes) {
+        if (Math.hypot(n.x - x, n.y - y) <= mergeTolMil) { node = n; break; }
+      }
+      if (!node) {
+        node = { layer: seg.layer, net: seg.net, x, y, edges: [] };
+        nodes.push(node);
+      }
+      const dx = ox - x, dy = oy - y;
+      const l = Math.hypot(dx, dy);
+      if (l >= 2.0) node.edges.push({ seg, ox, oy, ux: dx / l, uy: dy / l, len: l });
+    };
+    for (const s of segs) {
+      addEnd(s, s.sx, s.sy, s.ex, s.ey);
+      addEnd(s, s.ex, s.ey, s.sx, s.sy);
+    }
+
+    const touchedIds = new Set();
+    let passFixes = 0;
+
+    for (const nodes of groups.values()) {
+      for (const node of nodes) {
+        if (node.edges.length < 2) continue;
+        if (onPadOrVia(node.layer, node.x, node.y)) continue;
+        if (node.edges.some(e => touchedIds.has(e.seg.id))) continue;
+
+        if (node.edges.length === 2) {
+          const [e1, e2] = node.edges;
+          const cos = Math.max(-1, Math.min(1, e1.ux * e2.ux + e1.uy * e2.uy));
+          const ang = Math.acos(cos) * 180 / Math.PI;
+          if (!(ang > 2.0 && ang <= rightWarnDeg + 0.01)) continue;
+          const isAcute = ang < acuteErrDeg - 0.01;
+          const d = Math.min(e1.len * 0.42, e2.len * 0.42, Math.max(Math.max(e1.seg.w, e2.seg.w) * 1.5, 10));
+          if (d < 3.0) continue;
+
+          const p1x = round2(node.x + d * e1.ux), p1y = round2(node.y + d * e1.uy);
+          const p2x = round2(node.x + d * e2.ux), p2y = round2(node.y + d * e2.uy);
+          const wChamf = Math.min(e1.seg.w, e2.seg.w);
+          try {
+            await eda.pcb_PrimitiveLine.delete([e1.seg.obj, e2.seg.obj]);
+            const c1 = await eda.pcb_PrimitiveLine.create(e1.seg.net, node.layer, e1.ox, e1.oy, p1x, p1y, e1.seg.w, false);
+            const c2 = await eda.pcb_PrimitiveLine.create(e1.seg.net, node.layer, p1x, p1y, p2x, p2y, wChamf, false);
+            const c3 = await eda.pcb_PrimitiveLine.create(e2.seg.net, node.layer, p2x, p2y, e2.ox, e2.oy, e2.seg.w, false);
+            const newDrc = await countClearanceDrc();
+            if (newDrc > baseDrc) {
+              const toDel = [c1, c2, c3].filter(Boolean);
+              if (toDel.length) await eda.pcb_PrimitiveLine.delete(toDel);
+              await eda.pcb_PrimitiveLine.create(e1.seg.net, node.layer, e1.seg.sx, e1.seg.sy, e1.seg.ex, e1.seg.ey, e1.seg.w, false);
+              await eda.pcb_PrimitiveLine.create(e2.seg.net, node.layer, e2.seg.sx, e2.seg.sy, e2.seg.ex, e2.seg.ey, e2.seg.w, false);
+              reverted += 1;
+            } else {
+              baseDrc = newDrc;
+              touchedIds.add(e1.seg.id);
+              touchedIds.add(e2.seg.id);
+              if (isAcute) healedAcute += 1;
+              else healedRight += 1;
+              passFixes += 1;
+            }
+          } catch (e) {}
+        } else {
+          // 3+-way junction: find sharpest acute pair (< 85 deg) and re-tap shorter leg orthogonally onto longer leg
+          let bestPair = null;
+          let worstAng = acuteErrDeg;
+          for (let i = 0; i < node.edges.length; i += 1) {
+            for (let j = i + 1; j < node.edges.length; j += 1) {
+              const ei = node.edges[i], ej = node.edges[j];
+              const cos = Math.max(-1, Math.min(1, ei.ux * ej.ux + ei.uy * ej.uy));
+              const ang = Math.acos(cos) * 180 / Math.PI;
+              if (ang > 2.0 && ang < worstAng) {
+                worstAng = ang;
+                bestPair = [ei, ej];
+              }
+            }
+          }
+          if (!bestPair) continue;
+          let [eA, eB] = bestPair;
+          // Prefer keeping the wider or longer trunk eA, re-tapping the branch eB
+          if (eB.seg.w > eA.seg.w || (eB.seg.w === eA.seg.w && eB.len > eA.len)) {
+            [eA, eB] = [eB, eA];
+          }
+          const t = (eB.ox - node.x) * eA.ux + (eB.oy - node.y) * eA.uy;
+          const pourNetU = String(OPTS.pourNet || '').trim().toUpperCase();
+          if (t > 1.0 && t < eA.len - 1.0) {
+            const px = round2(node.x + t * eA.ux), py = round2(node.y + t * eA.uy);
+            if (Math.hypot(eB.ox - px, eB.oy - py) < 1.5) continue;
+            try {
+              await eda.pcb_PrimitiveLine.delete([eB.seg.obj]);
+              const cNew = await eda.pcb_PrimitiveLine.create(eB.seg.net, node.layer, px, py, eB.ox, eB.oy, eB.seg.w, false);
+              const newDrc = await countClearanceDrc();
+              if (newDrc > baseDrc) {
+                if (cNew) await eda.pcb_PrimitiveLine.delete([cNew]);
+                await eda.pcb_PrimitiveLine.create(eB.seg.net, node.layer, eB.seg.sx, eB.seg.sy, eB.seg.ex, eB.seg.ey, eB.seg.w, false);
+                reverted += 1;
+              } else {
+                baseDrc = newDrc;
+                touchedIds.add(eA.seg.id);
+                touchedIds.add(eB.seg.id);
+                healedAcute += 1;
+                passFixes += 1;
+              }
+            } catch (e) {}
+          } else if (pourNetU && eB.seg.net.trim().toUpperCase() === pourNetU) {
+            // Redundant pour-net (GND) acute stub will be cleanly merged by dual-layer solid GND copper pour
+            try {
+              await eda.pcb_PrimitiveLine.delete([eB.seg.obj]);
+              touchedIds.add(eB.seg.id);
+              healedAcute += 1;
+              passFixes += 1;
+            } catch (e) {}
+          }
+        }
+      }
+    }
+    if (passFixes === 0) break;
+  }
+
+  if (healedAcute > 0 || healedRight > 0) {
+    await eda.pcb_Document.save();
+  }
+  return {
+    ok: true,
+    action,
+    projectName: projInfo.friendlyName || projInfo.name || '',
+    pcbName: chosenPcb.name || '',
+    healedAcute,
+    healedRight,
+    reverted,
+  };
+}
+
 if (action === 'pour_gnd') {
   const BOARD_OUTLINE_LAYER = 11;
   const polys = (await eda.pcb_PrimitivePolyline.getAll(undefined, BOARD_OUTLINE_LAYER)) || [];
@@ -252,31 +535,33 @@ if (action === 'pour_gnd') {
     rebuilt = true;
   } catch (e) {}
 
-  // Auto-heal redundant autorouted pour-net (GND) track stubs colliding with connector NPTH Slot Regions
-  // (solid GND copper pour already connects those pads with full DRC clearance around slots)
+  // Auto-heal redundant autorouted pour-net (GND) tracks causing Clearance Errors (slot/track/via)
+  // because dual-layer solid GND copper pour already connects those pads with full DRC clearance
   try {
     const drcTree = await eda.pcb_Drc.check(true, false, true);
     const badTrackIds = new Set();
     const targetTag = `(${netName.toUpperCase()})`;
-    const walkDrc = (node) => {
+    const walkDrc = (node, cat) => {
       if (!node) return;
-      if (Array.isArray(node)) { node.forEach(walkDrc); return; }
+      if (Array.isArray(node)) { node.forEach(n => walkDrc(n, cat)); return; }
       if (typeof node === 'object') {
+        const nextCat = cat || String(node.errorType || node.rule || node.name || '');
+        const isClearance = nextCat.toUpperCase().includes('CLEARANCE');
         if (Array.isArray(node.objs) && node.objs.length >= 2) {
           const o1 = node.obj1 || {};
           const o2 = node.obj2 || {};
-          if (o1.typeName === 'Track' && String(o1.suffix || '').toUpperCase().includes(targetTag) && o2.typeName === 'Slot Region') {
+          if (o1.typeName === 'Track' && String(o1.suffix || '').toUpperCase().includes(targetTag) && (isClearance || o2.typeName === 'Slot Region')) {
             badTrackIds.add(String(node.objs[0]));
-          } else if (o2.typeName === 'Track' && String(o2.suffix || '').toUpperCase().includes(targetTag) && o1.typeName === 'Slot Region') {
+          } else if (o2.typeName === 'Track' && String(o2.suffix || '').toUpperCase().includes(targetTag) && (isClearance || o1.typeName === 'Slot Region')) {
             badTrackIds.add(String(node.objs[1]));
           }
         }
         for (const k of ['list', 'children', 'errors', 'items']) {
-          if (Array.isArray(node[k])) walkDrc(node[k]);
+          if (Array.isArray(node[k])) walkDrc(node[k], nextCat);
         }
       }
     };
-    walkDrc(drcTree);
+    walkDrc(drcTree, '');
     if (badTrackIds.size > 0) {
       const badObjs = [];
       for (const tid of badTrackIds) {

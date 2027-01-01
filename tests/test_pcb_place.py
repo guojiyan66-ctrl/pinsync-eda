@@ -444,6 +444,48 @@ class TestPcbRoomPrePlacer(unittest.TestCase):
         self.assertIn("node.objs[0]", fin_js)
         self.assertIn("zoomToBoardOutline", fin_js)
 
+    def test_devkit_dual_header_mechanical_lock_and_bend_healer_js(self) -> None:
+        # Simulate a 38P ESP32-DevKitC baseboard with dual 1x19P female headers J1A/J1B + tall peripherals J2/J3/SW1
+        comps = [
+            PcbComponent(id="j1a", designator="J1A", name="HDR-F_2.54_1x19P", footprint="HDR-1x19P", x_mm=0.0, y_mm=0.0),
+            PcbComponent(id="j1b", designator="J1B", name="HDR-F_2.54_1x19P", footprint="HDR-1x19P", x_mm=0.0, y_mm=0.0),
+            PcbComponent(id="j2", designator="J2", name="HDR-F_2.54_1x4P", footprint="HDR-1x4P", x_mm=0.0, y_mm=0.0),
+            PcbComponent(id="sw1", designator="SW1", name="MSK12C02", footprint="SW_SLIDE", x_mm=0.0, y_mm=0.0),
+        ]
+        pads: list[PcbPad] = []
+        for idx in range(1, 20):
+            px = (idx - 10) * 2.54
+            pads.append(PcbPad(component="J1A", number=str(idx), net="3V3" if idx == 1 else f"IO_A{idx}", layer=12, x_mm=px, y_mm=0.0, width_mm=1.6, height_mm=1.6))
+            pads.append(PcbPad(component="J1B", number=str(idx), net="GND" if idx == 1 else f"IO_B{idx}", layer=12, x_mm=px, y_mm=0.0, width_mm=1.6, height_mm=1.6))
+        for idx in range(1, 5):
+            pads.append(PcbPad(component="J2", number=str(idx), net=f"IO_B{idx + 1}", layer=12, x_mm=(idx - 2.5) * 2.54, y_mm=0.0, width_mm=1.6, height_mm=1.6))
+        pads.extend([
+            PcbPad(component="SW1", number="1", net="VBAT", layer=1, x_mm=-2.0, y_mm=0.0, width_mm=1.0, height_mm=1.4),
+            PcbPad(component="SW1", number="2", net="VBAT_OUT", layer=1, x_mm=0.0, y_mm=0.0, width_mm=1.0, height_mm=1.4),
+            PcbPad(component="SW1", number="3", net="NC", layer=1, x_mm=2.0, y_mm=0.0, width_mm=1.0, height_mm=1.4),
+        ])
+        snap = PcbSnapshot(project_name="DevKitCarrier", pcb_name="PCB1", components=comps, pads=pads)
+        plan = plan_pcb_room_placement(snap, draw_board_outline=True, mounting_holes=True)
+        by_des = {p.designator: p for p in plan.placements}
+        self.assertAlmostEqual(by_des["J1A"].x_mm, by_des["J1B"].x_mm, places=2)
+        self.assertAlmostEqual(abs(by_des["J1B"].y_mm - by_des["J1A"].y_mm), 25.40, places=2)
+        self.assertEqual(by_des["J1A"].rotation, 0.0)
+        self.assertEqual(by_des["J1B"].rotation, 0.0)
+        # Tall peripheral J2 & SW1 must stay outside the J1A..J1B DevKit plug-in shadow
+        y_lo = min(by_des["J1A"].y_mm, by_des["J1B"].y_mm)
+        y_hi = max(by_des["J1A"].y_mm, by_des["J1B"].y_mm)
+        x_lo = by_des["J1A"].x_mm - by_des["J1A"].width_mm / 2.0
+        x_hi = by_des["J1A"].x_mm + by_des["J1A"].width_mm / 2.0
+        for tall_d in ("J2", "SW1"):
+            tp = by_des[tall_d]
+            inside_devkit = (x_lo < tp.x_mm < x_hi) and (y_lo < tp.y_mm < y_hi)
+            self.assertFalse(inside_devkit, msg=f"{tall_d} intruded into DevKit socket plug-in zone!")
+
+        # Verify Rule 15 heal_trace_bends action renders cleanly
+        heal_js = generate_pcb_finish_script({"action": "heal_trace_bends", "pcbName": "PCB1", "pourNet": "GND"})
+        self.assertIn("heal_trace_bends", heal_js)
+        self.assertIn("countClearanceDrc", heal_js)
+
 
 if __name__ == "__main__":
     unittest.main()
