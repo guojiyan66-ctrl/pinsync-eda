@@ -149,6 +149,7 @@ class PcbPlacementReport:
     draw_board_outline: bool = False
     corner_radius_mm: float = 2.0
     mounting_holes: list[dict[str, float]] = field(default_factory=list)
+    functional_labels: list[dict[str, Any]] = field(default_factory=list)
     tidy_silkscreen: bool = False
     silkscreen_moved_count: int = 0
     outline_drawn: bool = False
@@ -176,6 +177,7 @@ class PcbPlacementReport:
             "draw_board_outline": self.draw_board_outline,
             "corner_radius_mm": round(self.corner_radius_mm, 2),
             "mounting_holes": self.mounting_holes,
+            "functional_labels": self.functional_labels,
             "tidy_silkscreen": self.tidy_silkscreen,
             "silkscreen_moved_count": self.silkscreen_moved_count,
             "outline_drawn": self.outline_drawn,
@@ -546,6 +548,76 @@ def _crystal_load_caps(
     return matched
 
 
+def _is_slide_switch(comp: PcbComponent) -> bool:
+    des = comp.designator.strip().upper()
+    blob = f"{comp.name} {comp.footprint}".upper()
+    return des.startswith("SW") or any(k in blob for k in ("MSK12", "SS-12", "SLIDE_SW", "SLIDE"))
+
+
+def _detect_slide_switch_edge_rotation(
+    comp: PcbComponent,
+    comp_pads: list[PcbPad],
+    edge: str = "RIGHT",
+) -> float:
+    """Choose 0/90/180/270 deg so a side-actuated slide switch's actuator faces OUTWARD at `edge`
+    while its electrical signal pins point INWARD into the board."""
+    sig_pads = [p for p in comp_pads if p.net and not _is_ground_net(p.net)]
+    if not sig_pads:
+        sig_pads = [p for p in comp_pads if p.number.strip() in ("1", "2", "3")]
+    if not sig_pads:
+        return 90.0 if edge == "RIGHT" else (270.0 if edge == "LEFT" else 180.0)
+    # Inward unit vector for target board edge
+    inward = {"RIGHT": (-1.0, 0.0), "LEFT": (1.0, 0.0), "TOP": (0.0, -1.0), "BOTTOM": (0.0, 1.0)}.get(edge, (-1.0, 0.0))
+    best_rot = 90.0
+    best_dot = -1e9
+    for cand in (0.0, 90.0, 180.0, 270.0):
+        pts = [_rotated_pad_xy(comp, p, 0.0, 0.0, cand) for p in sig_pads]
+        mx = sum(pt[0] for pt in pts) / len(pts)
+        my = sum(pt[1] for pt in pts) / len(pts)
+        dot = mx * inward[0] + my * inward[1]
+        if dot > best_dot:
+            best_dot = dot
+            best_rot = cand
+    return best_rot
+
+
+def _infer_functional_silkscreen_label(
+    comp: PcbComponent,
+    comp_pads: list[PcbPad],
+) -> str:
+    """Infer concise, foolproof functional silkscreen label from a connector/switch's connected nets."""
+    des = comp.designator.strip().upper()
+    blob = f"{comp.name} {comp.footprint}".upper()
+    nets = {p.net.strip().upper() for p in comp_pads if p.net}
+    if _is_slide_switch(comp):
+        return "PWR SW"
+    if not des.startswith(("J", "H", "P", "CN", "USB")):
+        return ""
+    if any(k in blob for k in ("USB-C", "TYPE-C", "USB_C")) or ("CC1" in nets and "CC2" in nets):
+        return "USB-C"
+    if any("OLED" in n for n in nets):
+        return "OLED"
+    if any(n in nets for n in ("SD_CS", "SD_MOSI", "SD_SCK", "TF_CS", "TF_MOSI")):
+        return "TF CARD"
+    if any(n in nets for n in ("ENC_A", "ENC_B", "ENC_SW")):
+        return "EC11"
+    if any(n in nets for n in ("SWCLK", "SWDIO")):
+        return "SWD"
+    if any("BOOST" in n for n in nets) or ("VBAT_SW" in nets and any("5V" in n for n in nets)):
+        return "5V BOOST"
+    if ("VBAT" in nets and ("VBAT_OUT" in nets or "VBUS_5V" in nets or "VBUS" in nets)) and len(comp_pads) >= 4:
+        return "TP4056"
+    if ("BAT" in des or ("VBAT" in nets and len(comp_pads) <= 3)):
+        return "BAT+"
+    if any("I2C" in n or "SDA" in n for n in nets):
+        return "I2C"
+    if any("RELAY" in n for n in nets):
+        return "RELAY"
+    if any("TX" in n for n in nets) and any("RX" in n for n in nets):
+        return "UART"
+    return ""
+
+
 def _detect_devkit_socket_pair(
     comp_map: dict[str, PcbComponent],
     pads_by_comp: dict[str, list[PcbPad]],
@@ -633,8 +705,8 @@ def plan_pcb_room_placement(
     if devkit_pair is not None:
         da, db, row_pitch_mm = devkit_pair
         sock_len = max(max(sizes[da]), max(sizes[db]))
-        auto_w = max(auto_w, math.ceil((sock_len + 32.0) / 2.0) * 2.0)
-        auto_h = max(auto_h, math.ceil((row_pitch_mm + 36.0) / 2.0) * 2.0)
+        auto_w = max(auto_w, math.ceil((sock_len + 28.0) / 2.0) * 2.0)
+        auto_h = max(auto_h, math.ceil((row_pitch_mm + 34.0) / 2.0) * 2.0)
 
     if draw_board_outline:
         ox, oy = 0.0, 0.0
@@ -838,11 +910,13 @@ def plan_pcb_room_placement(
 
     # 2b. DevKit Dual-Row Socket Mechanical Lock (e.g. J1A + J1B 1x19P ESP32-DevKitC at exact 25.40 mm pitch!)
     devkit_tall_keepouts: list[tuple[float, float, float, float]] = []
+    right_flush_switches: set[str] = set()
     if devkit_pair is not None:
         da, db, row_pitch_mm = devkit_pair
         # Orient both headers horizontally (rot=0 so Pin 1 is LEFT, Pin N is RIGHT on both rails)
         sock_w, sock_h = _effective_wh(da, 0.0)
-        sock_cx = _snap_mm(ox + bw * 0.48, 0.5)
+        # Position DevKit socket cleanly between LEFT peripheral strip (~12 mm) and RIGHT power strip (~13 mm)
+        sock_cx = _snap_mm(ox + max(13.5 + sock_w / 2.0, bw * 0.48), 0.5)
         # Anchor socket pair slightly below vertical midpoint so TOP edge has full room for peripheral headers
         row_a_y = _snap_mm(oy + hole_inset + 5.5 + sock_h / 2.0, 0.5)
         row_b_y = round(row_a_y + row_pitch_mm, 2)
@@ -878,6 +952,113 @@ def plan_pcb_room_placement(
         )
         mcu_xy = (sock_cx, (row_a_y + row_b_y) / 2.0)
         mcu_wh = (sock_w, row_pitch_mm + sock_h)
+
+        # 2c. Co-locate Battery/Charger/Switch/Boost Power Chain along RIGHT perimeter (short power loop + flush SW1!)
+        pwr_chain_roles: list[tuple[int, str]] = []
+        for des, comp in sorted(comp_map.items()):
+            if des in placed_pos:
+                continue
+            cnets = {p.net.strip().upper() for p in pads_by_comp.get(des, []) if p.net}
+            if _is_slide_switch(comp):
+                pwr_chain_roles.append((0, des))  # Flush RIGHT-edge actuator FIRST so nothing can push SW1 inward!
+            elif des.upper().startswith(("J", "H", "P", "CN")):
+                if any("BOOST" in n for n in cnets) or ("VBAT_SW" in cnets and any("5V" in n for n in cnets)):
+                    pwr_chain_roles.append((1, des))  # 5V Boost -> TOP-RIGHT right beside SW1
+                elif "VBAT" in cnets and ("VBAT_OUT" in cnets or "VBUS_5V" in cnets or "VBUS" in cnets):
+                    pwr_chain_roles.append((2, des))  # Charger (TP4056) -> MID-RIGHT below SW1
+                elif "BAT" in des.upper() or ("VBAT" in cnets and len(pads_by_comp.get(des, [])) <= 3):
+                    pwr_chain_roles.append((3, des))  # Battery input -> LOWER-RIGHT beside Charger
+        pwr_chain_roles.sort()
+        right_edge_bounds = (
+            ox + bw - 14.0,
+            oy + hole_inset + 4.5,
+            ox + bw + 1.0,
+            oy + bh - hole_inset - 4.5,
+        )
+        for prio, des in pwr_chain_roles:
+            comp = comp_map[des]
+            w0, h0 = sizes[des]
+            if prio == 0:
+                # Slide switch FLUSH on RIGHT board edge with actuator protruding outward (+X)
+                # Keep copper tabs >= 0.50 mm inside board outline (0 DRC) while plastic slider extends past edge
+                sw_rot = _detect_slide_switch_edge_rotation(comp, pads_by_comp.get(des, []), edge="RIGHT")
+                sw_w, sw_h = _effective_wh(des, sw_rot)
+                tx = ox + bw - sw_w / 2.0 - 0.55
+                ty = min(oy + bh - hole_inset - 6.0 - sw_h / 2.0, row_b_y + 4.0)
+                place_one(
+                    des,
+                    "1. Power & Regulation",
+                    tx,
+                    ty,
+                    sw_rot,
+                    f"Slide switch flush on RIGHT board edge (rot {sw_rot:.0f}° actuator outward)",
+                    pad_mm=2.0,
+                    custom_bounds=right_edge_bounds,
+                    lock_rot=True,
+                    extra_keepouts=devkit_tall_keepouts,
+                )
+                right_flush_switches.add(des)
+            elif prio == 1:
+                # 5V Boost header at TOP-RIGHT right beside SW1 & DevKit right edge
+                nat_w, nat_h = _effective_wh(des, 0.0)
+                b_rot = 0.0 if nat_w >= nat_h else 90.0
+                bw_c, bh_c = _effective_wh(des, b_rot)
+                tx = min(ox + bw - hole_inset - 5.5 - bw_c / 2.0, sock_cx + sock_w / 2.0 - 2.0)
+                ty = oy + bh - edge_margin_mm - bh_c / 2.0 - 0.5
+                top_r_bounds = (
+                    ox + hole_inset + 4.5,
+                    row_b_y + 4.5,
+                    ox + bw - hole_inset - 4.5,
+                    oy + bh - edge_margin_mm + 0.5,
+                )
+                place_one(
+                    des,
+                    "1. Power & Regulation",
+                    tx,
+                    ty,
+                    b_rot,
+                    "Power boost header grouped at TOP-RIGHT adjacent to power switch",
+                    pad_mm=1.6,
+                    custom_bounds=top_r_bounds,
+                    extra_keepouts=devkit_tall_keepouts,
+                )
+            elif prio == 2:
+                # Charger header (TP4056) vertically aligned on MID-RIGHT directly below SW1 (rotation-invariant!)
+                nat_w, nat_h = _effective_wh(des, 0.0)
+                elong = max(nat_w, nat_h) > min(nat_w, nat_h) * 1.4
+                c_rot = (270.0 if nat_w >= nat_h else 0.0) if elong else 0.0
+                cw_c, ch_c = _effective_wh(des, c_rot)
+                tx = ox + bw - edge_margin_mm - cw_c / 2.0 - 0.8
+                ty = (row_a_y + row_b_y) / 2.0 + 1.0
+                place_one(
+                    des,
+                    "1. Power & Regulation",
+                    tx,
+                    ty,
+                    c_rot,
+                    f"Charger header aligned on RIGHT power column (rot {c_rot:.0f}°)",
+                    pad_mm=1.6,
+                    custom_bounds=right_edge_bounds,
+                    lock_rot=elong,
+                    extra_keepouts=devkit_tall_keepouts,
+                )
+            elif prio == 3:
+                # Battery connector at LOWER-RIGHT directly below Charger & above MH2
+                b_rot = 180.0
+                bw_c, bh_c = _effective_wh(des, b_rot)
+                tx = ox + bw - edge_margin_mm - bw_c / 2.0 - 0.8
+                ty = max(oy + hole_inset + 5.5 + bh_c / 2.0, row_a_y + 1.0)
+                place_one(
+                    des,
+                    "1. Power & Regulation",
+                    tx,
+                    ty,
+                    b_rot,
+                    "Battery header aligned on LOWER-RIGHT power column",
+                    pad_mm=1.6,
+                    custom_bounds=right_edge_bounds,
+                    extra_keepouts=devkit_tall_keepouts,
+                )
 
     # 3. Snap Crystals directly facing the MCU's ACTUAL OSC pins + immediately pair Crystal Load Caps!
     crystals = [d for d, c in comp_map.items() if _is_crystal(c) and d not in placed_pos]
@@ -1101,51 +1282,52 @@ def plan_pcb_room_placement(
     ]
     top_conn_cursor_x = max((placed_pos[d][0] + sizes[d][0] / 2.0 + 2.0 for d in edge_jacks if d in placed_pos), default=ox + hole_inset + 6.0)
     for idx_conn, d in enumerate(perimeter_conns):
-        w, h = sizes[d]
+        # Measure canonical rot=0° footprint dimensions so re-runs on already-rotated PCBs are strictly idempotent!
+        nat_w, nat_h = _effective_wh(d, 0.0)
+        elongated = max(nat_w, nat_h) > min(nat_w, nat_h) * 1.55
+        hw_h, hh_h = (max(nat_w, nat_h), min(nat_w, nat_h))  # horizontal footprint dims
+        vw, vh = (min(nat_w, nat_h), max(nat_w, nat_h)) if elongated else (nat_w, nat_h)  # vertical footprint dims
         anchor = _two_hop_anchor(d) or (ox + bw * (0.3 + 0.4 * (idx_conn % 2)), oy + edge_margin_mm + 5.0)
         ax, ay = anchor
-        clear_x0 = ox + hole_inset + 4.8 + w / 2.0
-        clear_x1 = ox + bw - hole_inset - 4.8 - w / 2.0
-        # For elongated 1xN headers on LEFT/RIGHT edges, orient vertically (90/270 deg) so they hug the edge cleanly
-        elongated = w > h * 1.55
-        vw, vh = (h, w) if elongated else (w, h)
+        clear_x0 = ox + hole_inset + 4.8 + hw_h / 2.0
+        clear_x1 = ox + bw - hole_inset - 4.8 - hw_h / 2.0
         clear_y0 = oy + hole_inset + 4.8 + vh / 2.0
         clear_y1 = oy + bh - hole_inset - 4.8 - vh / 2.0
-        top_tx = max(top_conn_cursor_x + w / 2.0, min(clear_x1, ax))
+        top_tx = max(top_conn_cursor_x + hw_h / 2.0, min(clear_x1, ax))
         edge_candidates = [
-            ("TOP", min(clear_x1, top_tx), oy + bh - edge_margin_mm - h / 2.0 - 0.5),
+            ("TOP", min(clear_x1, top_tx), oy + bh - edge_margin_mm - hh_h / 2.0 - 0.5),
             ("RIGHT", ox + bw - edge_margin_mm - vw / 2.0 - 0.5, max(clear_y0, min(clear_y1, ay))),
-            ("BOTTOM", max(clear_x0, min(clear_x1, ax)), oy + edge_margin_mm + h / 2.0 + 0.5),
+            ("BOTTOM", max(clear_x0, min(clear_x1, ax)), oy + edge_margin_mm + hh_h / 2.0 + 0.5),
             ("LEFT", ox + edge_margin_mm + vw / 2.0 + 0.5, max(clear_y0, min(clear_y1, ay))),
         ]
         # Slide switches (SW* / MSK12 / SS-12): place cleanly along LEFT edge clear of DevKit & corner holes
-        is_slide_sw = d.upper().startswith("SW") or any(
-            k in f"{comp_map[d].name} {comp_map[d].footprint}".upper() for k in ("MSK12", "SS-12", "SLIDE")
-        )
+        is_slide_sw = _is_slide_switch(comp_map[d])
         if is_slide_sw and devkit_tall_keepouts:
             edge_name = "LEFT"
-            tx = ox + edge_margin_mm + max(w, h) / 2.0 + 1.0
+            tx = ox + edge_margin_mm + vw / 2.0 + 1.0
             ty = max(clear_y0, min(clear_y1, ay))
-            conn_rot = 270.0 if elongated else 0.0
+            conn_rot = _detect_slide_switch_edge_rotation(comp_map[d], pads_by_comp.get(d, []), edge="LEFT")
             lock_conn = True
         else:
             edge_name, tx, ty = min(edge_candidates, key=lambda ec: math.hypot(ec[1] - ax, ec[2] - ay))
             if devkit_tall_keepouts and edge_name == "BOTTOM":
-                # On DevKit carrier boards, BOTTOM is occupied by J1A — route tall headers to TOP or RIGHT edge
-                non_bot = [ec for ec in edge_candidates if ec[0] in ("TOP", "RIGHT", "LEFT")]
+                # On DevKit carrier boards, BOTTOM is occupied by J1A — route tall headers to TOP or LEFT edge
+                non_bot = [ec for ec in edge_candidates if ec[0] in ("TOP", "LEFT", "RIGHT")]
                 edge_name, tx, ty = min(non_bot, key=lambda ec: math.hypot(ec[1] - ax, ec[2] - ay))
             if edge_name in ("LEFT", "RIGHT") and elongated:
-                conn_rot = _best_edge_header_rot(d, tx, ty, (270.0, 90.0))
+                vert_cands = (270.0, 90.0) if nat_w >= nat_h else (0.0, 180.0)
+                conn_rot = _best_edge_header_rot(d, tx, ty, vert_cands)
                 lock_conn = True
             else:
-                conn_rot = _best_edge_header_rot(d, tx, ty, (180.0, 0.0))
+                horiz_cands = (180.0, 0.0) if nat_w >= nat_h else (90.0, 270.0)
+                conn_rot = _best_edge_header_rot(d, tx, ty, horiz_cands)
                 lock_conn = False
         # Constrain TOP-edge headers into the top perimeter strip so headers align cleanly in one row
         conn_bounds = safe_bounds
         if edge_name == "TOP":
             conn_bounds = (
                 ox + hole_inset + 4.5,
-                oy + bh - edge_margin_mm - max(h, 6.0) - 5.0,
+                oy + bh - edge_margin_mm - max(hh_h, 6.0) - 5.0,
                 ox + bw - hole_inset - 4.5,
                 oy + bh - edge_margin_mm + 0.5,
             )
@@ -1203,7 +1385,7 @@ def plan_pcb_room_placement(
             ty,
             0.0,
             note,
-            pad_mm=1.4,
+            pad_mm=1.7 if devkit_pair is not None else 1.4,
         )
 
     before_hpwl = _compute_signal_hpwl_mm(placements, comp_map, pads_by_comp)
@@ -1237,14 +1419,21 @@ def plan_pcb_room_placement(
 
         fit_w = max(48.0, math.ceil((span_x + pad_side * 2.0) / 2.0) * 2.0)
         fit_h = max(44.0, math.ceil((span_y + pad_bot + pad_top) / 2.0) * 2.0)
-        # Keep top-edge flush USB-C jacks comfortably flush with fit_h
+        # Keep top-edge flush USB-C jacks flush with fit_h, and right-edge flush slide switches flush with fit_w
         if edge_jacks:
             jack_max_y = max(p.y_mm + p.height_mm / 2.0 - 0.6 for p in placements if p.designator in edge_jack_set)
             fit_h = max(fit_h, math.ceil((jack_max_y - c_min_y + pad_bot) / 2.0) * 2.0)
+        if right_flush_switches:
+            sw_max_x = max(p.x_mm + p.width_mm / 2.0 + 0.55 for p in placements if p.designator in right_flush_switches)
+            fit_w = max(fit_w, math.ceil((sw_max_x - c_min_x + pad_side) / 2.0) * 2.0)
 
         # Iteratively verify 4 corner M3 mounting holes have zero collision with shifted footprints
         for _ in range(12):
-            dx = _snap_mm((fit_w - span_x) / 2.0 - c_min_x, 0.5)
+            if right_flush_switches:
+                sw_right = max(p.x_mm + p.width_mm / 2.0 + 0.55 for p in placements if p.designator in right_flush_switches)
+                dx = _snap_mm(fit_w - sw_right, 0.5)
+            else:
+                dx = _snap_mm((fit_w - span_x) / 2.0 - c_min_x, 0.5)
             # Align top edge so flush USB-C jack stays flush at y = fit_h!
             if edge_jacks:
                 jack_top = max(p.y_mm + p.height_mm / 2.0 - 0.6 for p in placements if p.designator in edge_jack_set)
@@ -1314,6 +1503,46 @@ def plan_pcb_room_placement(
                         }
                     )
 
+    # 9. Generate Functional Connector & DevKit Silkscreen Labels (foolproof assembly markings on Top Silkscreen)
+    functional_labels: list[dict[str, Any]] = []
+    if tidy_silkscreen:
+        pl_by_des = {p.designator: p for p in placements}
+        if devkit_pair is not None and devkit_pair[0] in pl_by_des and devkit_pair[1] in pl_by_des:
+            pa, pb = pl_by_des[devkit_pair[0]], pl_by_des[devkit_pair[1]]
+            npins_a = len(pads_by_comp.get(devkit_pair[0], []))
+            dk_label = "ESP32-38P (USB->)" if npins_a == 19 else ("ESP32-30P (USB->)" if npins_a == 15 else "DEVKIT (PIN1<-)")
+            functional_labels.append(
+                {
+                    "text": dk_label,
+                    "xMil": _mm_to_mil((pa.x_mm + pb.x_mm) / 2.0),
+                    "yMil": _mm_to_mil((pa.y_mm + pb.y_mm) / 2.0),
+                    "fontSizeMil": 48,
+                    "lineWidthMil": 7,
+                    "exact": True,
+                }
+            )
+        devkit_set = set(devkit_pair[:2]) if devkit_pair is not None else set()
+        for p in placements:
+            if p.designator in devkit_set:
+                continue
+            comp = comp_map.get(p.designator)
+            if not comp:
+                continue
+            lbl = _infer_functional_silkscreen_label(comp, pads_by_comp.get(p.designator, []))
+            if not lbl:
+                continue
+            functional_labels.append(
+                {
+                    "designator": p.designator,
+                    "text": lbl,
+                    "xMil": p.x_mil,
+                    "yMil": p.y_mil,
+                    "fontSizeMil": 36,
+                    "lineWidthMil": 6,
+                    "exact": False,
+                }
+            )
+
     return PcbPlacementReport(
         project_name=snapshot.project_name,
         pcb_name=snapshot.pcb_name,
@@ -1330,6 +1559,7 @@ def plan_pcb_room_placement(
         draw_board_outline=draw_board_outline,
         corner_radius_mm=corner_radius_mm,
         mounting_holes=hole_specs,
+        functional_labels=functional_labels,
         tidy_silkscreen=tidy_silkscreen,
     )
 
@@ -1356,6 +1586,7 @@ def generate_pcb_place_script(
             "cornerRadiusMil": _mm_to_mil(max(0.0, report.corner_radius_mm)),
         },
         "mountingHoles": report.mounting_holes,
+        "functionalLabels": report.functional_labels,
         "tidySilkscreen": report.tidy_silkscreen,
     }
     return render_js_template("pcb_place.js", json_vars={"PLAN_JSON": plan})

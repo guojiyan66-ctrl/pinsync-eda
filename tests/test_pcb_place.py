@@ -465,13 +465,14 @@ class TestPcbRoomPrePlacer(unittest.TestCase):
             PcbPad(component="SW1", number="3", net="NC", layer=1, x_mm=2.0, y_mm=0.0, width_mm=1.0, height_mm=1.4),
         ])
         snap = PcbSnapshot(project_name="DevKitCarrier", pcb_name="PCB1", components=comps, pads=pads)
-        plan = plan_pcb_room_placement(snap, draw_board_outline=True, mounting_holes=True)
+        plan = plan_pcb_room_placement(snap, draw_board_outline=True, mounting_holes=True, tidy_silkscreen=True)
         by_des = {p.designator: p for p in plan.placements}
         self.assertAlmostEqual(by_des["J1A"].x_mm, by_des["J1B"].x_mm, places=2)
         self.assertAlmostEqual(abs(by_des["J1B"].y_mm - by_des["J1A"].y_mm), 25.40, places=2)
         self.assertEqual(by_des["J1A"].rotation, 0.0)
         self.assertEqual(by_des["J1B"].rotation, 0.0)
-        # Tall peripheral J2 & SW1 must stay outside the J1A..J1B DevKit plug-in shadow
+        # SW1 sits flush on RIGHT board edge (inside board by >= 0.4mm for 0 DRC) and J2 stays outside DevKit zone
+        self.assertGreater(by_des["SW1"].x_mm, plan.board_size_mm[0] - 8.0)
         y_lo = min(by_des["J1A"].y_mm, by_des["J1B"].y_mm)
         y_hi = max(by_des["J1A"].y_mm, by_des["J1B"].y_mm)
         x_lo = by_des["J1A"].x_mm - by_des["J1A"].width_mm / 2.0
@@ -480,6 +481,14 @@ class TestPcbRoomPrePlacer(unittest.TestCase):
             tp = by_des[tall_d]
             inside_devkit = (x_lo < tp.x_mm < x_hi) and (y_lo < tp.y_mm < y_hi)
             self.assertFalse(inside_devkit, msg=f"{tall_d} intruded into DevKit socket plug-in zone!")
+
+        # Functional silkscreen labels generated and rendered into pcb_place.js
+        lbl_texts = {fl["text"] for fl in plan.functional_labels}
+        self.assertIn("ESP32-38P (USB->)", lbl_texts)
+        self.assertIn("PWR SW", lbl_texts)
+        place_js = generate_pcb_place_script(plan)
+        self.assertIn("functionalLabels", place_js)
+        self.assertIn("pcb_PrimitiveString.create", place_js)
 
         # Verify Rule 15 heal_trace_bends action renders cleanly
         heal_js = generate_pcb_finish_script({"action": "heal_trace_bends", "pcbName": "PCB1", "pourNet": "GND"})

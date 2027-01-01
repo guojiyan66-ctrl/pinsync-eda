@@ -393,6 +393,85 @@ if (PLAN.tidySilkscreen) {
       placedSilkBoxes.push(curBox);
     }
   }
+
+  // Optional 3b: Idempotent Functional Connector & DevKit Silkscreen Labels (foolproof assembly markings)
+  const funcLabels = Array.isArray(PLAN.functionalLabels) ? PLAN.functionalLabels : [];
+  if (funcLabels.length > 0) {
+    const managedTexts = new Set(funcLabels.map(fl => String(fl.text || '').trim().toUpperCase()).filter(Boolean));
+    try {
+      const existingStrings = (await eda.pcb_PrimitiveString.getAll()) || [];
+      const staleStrs = [];
+      for (const s of existingStrings) {
+        if (!s || typeof s.getState_Layer !== 'function') continue;
+        if (Number(s.getState_Layer()) !== 3) continue;
+        const txt = String(s.getState_Text ? s.getState_Text() || '' : '').trim().toUpperCase();
+        if (managedTexts.has(txt)) staleStrs.push(s);
+      }
+      if (staleStrs.length > 0) {
+        await eda.pcb_PrimitiveString.delete(staleStrs);
+      }
+    } catch (e) {}
+
+    for (const fl of funcLabels) {
+      const txt = String(fl.text || '').trim();
+      if (!txt) continue;
+      const fSize = Math.max(34, Number(fl.fontSizeMil || 36));
+      const fLw = Math.max(6, Number(fl.lineWidthMil || 6));
+      const tw = Math.max(fSize * 0.9, txt.length * fSize * 0.72);
+      const th = fSize * 1.25;
+      const mkBox = (cx, cy) => ({ minX: cx - tw / 2 - 5, minY: cy - th / 2 - 5, maxX: cx + tw / 2 + 5, maxY: cy + th / 2 + 5 });
+      const insideB = (box) => !boardBounds || (
+        box.minX >= boardBounds.minX && box.maxX <= boardBounds.maxX &&
+        box.minY >= boardBounds.minY && box.maxY <= boardBounds.maxY
+      );
+      const okBox = (box) => insideB(box) && !padBoxes.some(pb => rectHit(box, pb)) && !placedSilkBoxes.some(sb => rectHit(box, sb));
+
+      const des = String(fl.designator || '').trim();
+      const cb = des ? planBodyByDes.get(des) : null;
+      const cands = [];
+      if (fl.exact) {
+        cands.push([Number(fl.xMil), Number(fl.yMil)]);
+      } else if (cb) {
+        const gY = th / 2 + 16;
+        const gX = tw / 2 + 16;
+        cands.push(
+          [cb.cx, cb.maxY + gY],
+          [cb.cx, cb.minY - gY],
+          [cb.minX - gX, cb.cy],
+          [cb.maxX + gX, cb.cy],
+          [cb.cx, cb.maxY + gY + 30],
+          [cb.cx, cb.minY - gY - 30],
+          [cb.minX - gX - 30, cb.cy],
+          [cb.maxX + gX + 30, cb.cy],
+        );
+      }
+      const ax = cb ? cb.cx : Number(fl.xMil || 0);
+      const ay = cb ? cb.cy : Number(fl.yMil || 0);
+      for (const r of [60, 100, 145, 195]) {
+        for (let k = 0; k < 12; k += 1) {
+          const ang = (Math.PI * 2 * k) / 12;
+          cands.push([ax + Math.cos(ang) * r, ay + Math.sin(ang) * r]);
+        }
+      }
+      let picked = null;
+      for (const [cx, cy] of cands) {
+        const sx = Math.round(cx / 5) * 5;
+        const sy = Math.round(cy / 5) * 5;
+        const box = mkBox(sx, sy);
+        if (okBox(box)) {
+          picked = { x: sx, y: sy, box };
+          break;
+        }
+      }
+      if (picked) {
+        try {
+          await eda.pcb_PrimitiveString.create(3, picked.x, picked.y, txt, 'default', fSize, fLw, 5, 0, false, 0, false, false);
+          placedSilkBoxes.push(picked.box);
+          silkscreenMovedCount += 1;
+        } catch (e) {}
+      }
+    }
+  }
 }
 
 // If the PCB still has non-PinSync copper pours, rebuild them so moved footprints never leave stale copper overlaps
